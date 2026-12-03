@@ -78,7 +78,15 @@ for branch in $BRANCHES; do
     problem "$branch is $behind commit(s) behind trunk; merge it before reviewing or testing"
   else
     printf 'CONFLICT  '
-    problem "$branch conflicts with trunk: $(git merge-tree --write-tree --name-only "$trunk" "$branch" 2>/dev/null | sed -n '2,6p' | tr '\n' ' ')"
+    # Force the C locale so the conflict paths can be parsed whatever the user's locale is.
+    files=$(LC_ALL=C git merge-tree --write-tree "$trunk" "$branch" 2>/dev/null \
+      | sed -n 's/.*Merge conflict in //p' | sort -u)
+    shown=$(printf '%s\n' "$files" | head -6 | paste -sd, -)
+    total=$(printf '%s\n' "$files" | grep -c .)
+    if [ "$total" -gt 6 ]; then
+      shown="$shown (+$((total - 6)) more)"
+    fi
+    problem "$branch conflicts with trunk${shown:+: $shown}"
   fi
 
   versions=$(for file in $(git diff --name-only "$base..$branch" -- 'persistence-mysql/src/main/resources/db/migration/mysql/V*.sql' 'persistence-postgresql/src/main/resources/db/migration/postgresql/V*.sql'); do
