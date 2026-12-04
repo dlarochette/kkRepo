@@ -20,8 +20,12 @@ class PostgreSqlPersistenceApiContractTest extends PersistenceApiContract {
       "markerClaimsPartitionConcurrentWorkersAndFailuresReenqueue",
       "yumScopesCoalesceAndFullRebuildsCannotOvertakeAnotherReplica",
       "securityScanningIsIdempotentFencedAndProtectsImmutableDocuments",
+      "scanTaskClaimSkipsAssetLockedByCandidateFold",
       "securityScanningKeepsNewestScannerSnapshotWhenRematchesCompleteOutOfOrder",
       "securityScanningReconcilesWritesThatMissedAnAlreadyAdvancedEventCursor",
+      "securityScanningSupersedesQueuedRematchesWithoutTakingActiveLeases",
+      "securityScanningRotatesAllAutomaticPrioritiesUnderBacklog",
+      "securityScanningDefersCapacityWithoutSpendingAttempts",
       "securityScanningRecoversFinalAttemptsAndCleansUnreferencedHistory");
 
   private final Backend backend = new Backend();
@@ -46,6 +50,11 @@ class PostgreSqlPersistenceApiContractTest extends PersistenceApiContract {
   @Override
   protected <T> T inTransaction(Supplier<T> action) {
     return backend.transaction(action);
+  }
+
+  @Override
+  protected <T> T inReadCommittedTransaction(Supplier<T> action) {
+    return backend.readCommittedTransaction(action);
   }
 
   @Override
@@ -88,6 +97,10 @@ class PostgreSqlPersistenceApiContractTest extends PersistenceApiContract {
 
     private <T> T transaction(Supplier<T> action) {
       return inTransaction(action);
+    }
+
+    private <T> T readCommittedTransaction(Supplier<T> action) {
+      return inReadCommittedTransaction(action);
     }
 
     private Set<String> databaseTablesForContract() {

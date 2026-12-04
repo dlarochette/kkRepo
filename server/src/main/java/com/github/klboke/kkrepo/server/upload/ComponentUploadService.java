@@ -27,6 +27,8 @@ import com.github.klboke.kkrepo.server.maven.RepositoryRuntimeRegistry;
 import com.github.klboke.kkrepo.server.npm.NpmHostedService;
 import com.github.klboke.kkrepo.server.ohpm.OhpmAccess;
 import com.github.klboke.kkrepo.server.ohpm.OhpmHostedService;
+import com.github.klboke.kkrepo.server.security.AuthenticatedSubject;
+import com.github.klboke.kkrepo.server.security.ComponentUploadAccess;
 import com.github.klboke.kkrepo.server.security.ManagementAuditFilter;
 import com.github.klboke.kkrepo.server.pypi.PypiHostedService;
 import com.github.klboke.kkrepo.server.pub.PubHostedService;
@@ -165,6 +167,7 @@ public class ComponentUploadService {
       yumUpload(),
       rawUpload());
 
+  private final ComponentUploadAccess uploadAccess;
   private final RepositoryRuntimeRegistry registry;
   private final AssetDao assetDao;
   private final MavenHostedService mavenHosted;
@@ -185,6 +188,7 @@ public class ComponentUploadService {
   private AptService aptService;
   private AlpineService alpineService;
   private RService rService;
+  private com.github.klboke.kkrepo.server.repositories.GroupWriteTargetService groupWriteTarget;
   private OhpmHostedService ohpmHosted;
   private OhpmAccess ohpmAccess;
   private final MavenPathParser mavenPathParser = new MavenPathParser();
@@ -192,6 +196,7 @@ public class ComponentUploadService {
 
   @Autowired
   public ComponentUploadService(
+      ComponentUploadAccess uploadAccess,
       RepositoryRuntimeRegistry registry,
       AssetDao assetDao,
       MavenHostedService mavenHosted,
@@ -205,6 +210,7 @@ public class ComponentUploadService {
       YumService yumService,
       TerraformService terraformService,
       SwiftService swiftService) {
+    this.uploadAccess = uploadAccess;
     this.registry = registry;
     this.assetDao = assetDao;
     this.mavenHosted = mavenHosted;
@@ -221,6 +227,7 @@ public class ComponentUploadService {
   }
 
   public ComponentUploadService(
+      ComponentUploadAccess uploadAccess,
       RepositoryRuntimeRegistry registry,
       AssetDao assetDao,
       MavenHostedService mavenHosted,
@@ -233,21 +240,23 @@ public class ComponentUploadService {
       RawHostedService rawHosted,
       YumService yumService,
       TerraformService terraformService) {
-    this(registry, assetDao, mavenHosted, npmHosted, pypiHosted, helmHosted, cargoHosted,
+    this(uploadAccess, registry, assetDao, mavenHosted, npmHosted, pypiHosted, helmHosted, cargoHosted,
         pubHosted, composerHosted, rawHosted, yumService, terraformService, null);
   }
 
   public ComponentUploadService(
+      ComponentUploadAccess uploadAccess,
       RepositoryRuntimeRegistry registry, AssetDao assetDao, MavenHostedService mavenHosted,
       NpmHostedService npmHosted, PypiHostedService pypiHosted, HelmHostedService helmHosted,
       CargoHostedService cargoHosted, PubHostedService pubHosted, ComposerHostedService composerHosted,
       RawHostedService rawHosted, YumService yumService) {
-    this(registry, assetDao, mavenHosted, npmHosted, pypiHosted, helmHosted, cargoHosted,
+    this(uploadAccess, registry, assetDao, mavenHosted, npmHosted, pypiHosted, helmHosted, cargoHosted,
         pubHosted, composerHosted, rawHosted, yumService, null, null);
   }
 
   /** Backward-compatible constructor used by existing focused upload tests. */
   public ComponentUploadService(
+      ComponentUploadAccess uploadAccess,
       RepositoryRuntimeRegistry registry,
       AssetDao assetDao,
       MavenHostedService mavenHosted,
@@ -258,7 +267,7 @@ public class ComponentUploadService {
       PubHostedService pubHosted,
       RawHostedService rawHosted,
       YumService yumService) {
-    this(registry, assetDao, mavenHosted, npmHosted, pypiHosted, helmHosted, cargoHosted,
+    this(uploadAccess, registry, assetDao, mavenHosted, npmHosted, pypiHosted, helmHosted, cargoHosted,
         pubHosted, null, rawHosted, yumService, null, null);
   }
 
@@ -301,6 +310,12 @@ public class ComponentUploadService {
     this.rService = rService;
   }
 
+  @Autowired(required = false)
+  void setGroupWriteTargetService(
+      com.github.klboke.kkrepo.server.repositories.GroupWriteTargetService groupWriteTarget) {
+    this.groupWriteTarget = groupWriteTarget;
+  }
+
   @Autowired
   void setOhpmSupport(OhpmHostedService ohpmHosted, OhpmAccess ohpmAccess) {
     this.ohpmHosted = ohpmHosted;
@@ -319,10 +334,15 @@ public class ComponentUploadService {
       String repository,
       Map<String, String[]> rawFields,
       MultiValueMap<String, MultipartFile> rawFiles,
-      String createdBy,
+      AuthenticatedSubject subject,
       String createdByIp) throws IOException {
     RepositoryRuntime runtime = registry.resolve(repository)
         .orElseThrow(() -> new MavenExceptions.MavenNotFoundException("Repository not found: " + repository));
+    if (runtime.isGroup() && groupWriteTarget != null) {
+      runtime = groupWriteTarget.requireWriteTarget(runtime);
+    }
+    uploadAccess.require(subject, runtime);
+    String createdBy = subject.userId();
     if (!runtime.online()) {
       throw new UploadValidationException("Repository is offline: " + repository);
     }
@@ -357,7 +377,7 @@ public class ComponentUploadService {
     }
     NormalizedUpload upload = normalize(format, rawFields, rawFiles);
     List<String> paths = switch (runtime.format()) {
-      case MAVEN2 -> uploadMaven(runtime, upload, createdBy, createdByIp);
+      case MAVEN2 -> uploadMaven(runtime, upload, subject, createdBy, createdByIp);
       case NPM -> uploadNpm(runtime, upload, createdBy, createdByIp);
       case PYPI -> uploadPypi(runtime, upload, createdBy, createdByIp);
       case HELM -> uploadHelm(runtime, upload, createdBy, createdByIp);
@@ -381,7 +401,7 @@ public class ComponentUploadService {
       case NUGET -> uploadSingleRaw(runtime, upload, "NuGet", createdBy, createdByIp);
       case RUBYGEMS -> uploadSingleRaw(runtime, upload, "RubyGems", createdBy, createdByIp);
       case YUM -> uploadYum(runtime, upload, createdBy, createdByIp);
-      case RAW -> uploadRaw(runtime, upload, createdBy, createdByIp);
+      case RAW -> uploadRaw(runtime, upload, subject, createdBy, createdByIp);
     };
     return new UploadResult(paths);
   }
@@ -722,6 +742,7 @@ public class ComponentUploadService {
   private List<String> uploadMaven(
       RepositoryRuntime runtime,
       NormalizedUpload upload,
+      AuthenticatedSubject subject,
       String createdBy,
       String createdByIp) throws IOException {
     String groupId = requireField(upload.fields(), "groupId");
@@ -756,6 +777,10 @@ public class ComponentUploadService {
       items.add(new MavenUploadItem(
           path, MediaType.APPLICATION_XML_VALUE, null, pom.getBytes(StandardCharsets.UTF_8)));
     }
+    // Like Nexus MavenUploadHandlerSupport.doValidation: the uploaded assets are authorized; the
+    // generated POM shares their coordinates and is not checked separately.
+    requireEachDestination(runtime, subject,
+        items.stream().filter(item -> item.file() != null).map(MavenUploadItem::path).toList());
     ensureNoExistingAssets(runtime, items.stream().map(MavenUploadItem::path).toList());
     for (MavenUploadItem item : items) {
       MavenPath mavenPath = mavenPathParser.parsePath(item.path());
@@ -859,6 +884,7 @@ public class ComponentUploadService {
   private List<String> uploadRaw(
       RepositoryRuntime runtime,
       NormalizedUpload upload,
+      AuthenticatedSubject subject,
       String createdBy,
       String createdByIp) throws IOException {
     List<RawUploadItem> items = new ArrayList<>(upload.assets().size());
@@ -870,6 +896,10 @@ public class ComponentUploadService {
       items.add(new RawUploadItem(
           rawPath(upload.fields().get("directory"), filename), asset.file()));
     }
+    // NuGet/RubyGems reuse this writer but keep the repository-level check.
+    if (runtime.format() == RepositoryFormat.RAW) {
+      requireEachDestination(runtime, subject, items.stream().map(RawUploadItem::path).toList());
+    }
     ensureNoExistingAssets(runtime, items.stream().map(RawUploadItem::path).toList());
     for (RawUploadItem item : items) {
       try (var input = item.file().getInputStream()) {
@@ -880,6 +910,16 @@ public class ComponentUploadService {
     return items.stream().map(RawUploadItem::path).toList();
   }
 
+  /**
+   * Checks EDIT on every destination before touching storage, so a partially denied batch writes
+   * nothing. Matches Nexus UploadHandlerSupport.ensurePermitted (400 with the denied path).
+   */
+  private void requireEachDestination(RepositoryRuntime runtime, AuthenticatedSubject subject, List<String> paths) {
+    uploadAccess.firstDeniedPath(subject, runtime, paths).ifPresent(denied -> {
+      throw new UploadValidationException("Not authorized for requested path '/" + denied + "'");
+    });
+  }
+
   private List<String> uploadSingleRaw(
       RepositoryRuntime runtime,
       NormalizedUpload upload,
@@ -887,7 +927,7 @@ public class ComponentUploadService {
       String createdBy,
       String createdByIp) throws IOException {
     singleAsset(upload, label);
-    return uploadRaw(runtime, upload, createdBy, createdByIp);
+    return uploadRaw(runtime, upload, null, createdBy, createdByIp);
   }
 
   private List<String> uploadYum(

@@ -21,6 +21,7 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.core.annotation.Order;
 import org.springframework.session.web.http.SessionRepositoryFilter;
 
@@ -38,6 +39,9 @@ class SecurityManagementFilterTest {
       "POST, /internal/security/scanning/policies, nexus:security-scanning:update",
       "DELETE, /internal/security/scanning/policies/1, nexus:security-scanning:update",
       "POST, /internal/security/scanning/waivers, nexus:security-scanning-waivers:create",
+      "POST, /internal/security/scanning/waivers/package, nexus:security-scanning-waivers:create",
+      "GET, /internal/security/scanning/waivers/package-context, nexus:security-scanning:read",
+      "POST, /internal/security/scanning/waivers/other, nexus:security-scanning:update",
       "DELETE, /internal/security/scanning/waivers/1, nexus:security-scanning-waivers:delete"
   })
   void scanReaderCanReadButCannotInvokeMutationEndpoints(
@@ -83,6 +87,61 @@ class SecurityManagementFilterTest {
 
     assertEquals(permission, security.requestedPermission);
     assertEquals(403, response.status);
+    assertEquals(0, chain.calls);
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+      "GET,/internal/staging/sessions,nexus:staging:read",
+      "GET,/internal/staging/metrics,nexus:staging:admin",
+      "POST,/internal/staging/sessions,nexus:staging:create",
+      "PATCH,/internal/staging/sessions/1,nexus:staging:create",
+      "POST,/internal/staging/sessions/1/preflight,nexus:staging:promote",
+      "POST,/internal/staging/sessions/1/promote,nexus:staging:promote",
+      "POST,/internal/staging/sessions/1/commit,nexus:staging:promote",
+      "POST,/internal/staging/sessions/1/approve,nexus:staging:promote",
+      "POST,/service/rest/v1/staging/sessions/1/commit,nexus:staging:promote",
+      "DELETE,/internal/staging/sessions/1/repositories/2,nexus:staging:admin"
+  })
+  void stagingPathsRequireTheirMappedPermission(
+      String method, String path, String permission) throws Exception {
+    StubAuthenticationService authentication =
+        new StubAuthenticationService(Optional.of(subject("alice")));
+    RecordingSecurityService security =
+        new RecordingSecurityService(AccessDecision.deny("not permitted"));
+    ResponseState response = new ResponseState();
+    ChainState chain = new ChainState();
+
+    filter(authentication, security, true).doFilter(request(method, path), response.proxy(), chain);
+
+    assertEquals(permission, security.requestedPermission);
+    assertEquals(403, response.status);
+    assertEquals(0, chain.calls);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {
+      "/internal/staging/sessions/1/commit",
+      "/service/rest/v1/staging/sessions/1/commit"})
+  void commitRequiresPromotionPermissionNotCreate(String path) throws Exception {
+    var authentication = new StubAuthenticationService(Optional.of(subject("alice")));
+    RecordingSecurityService security = new RecordingSecurityService(AccessDecision.deny("create only")) {
+      @Override
+      public AccessDecision decide(PermissionSubject subject, String requested) {
+        super.decide(subject, requested);
+        return requested.equals("nexus:staging:create")
+            ? AccessDecision.allow() : AccessDecision.deny("create only");
+      }
+    };
+    var response = new ResponseState();
+    var chain = new ChainState();
+
+    filter(authentication, security, false).doFilter(
+        request("POST", path), response.proxy(), chain);
+
+    // commit runs preflight + promotion, so create/upload rights must not publish.
+    assertEquals("nexus:staging:promote", security.requestedPermission);
+    assertEquals(HttpServletResponse.SC_FORBIDDEN, response.status);
     assertEquals(0, chain.calls);
   }
 
@@ -646,6 +705,50 @@ class SecurityManagementFilterTest {
   }
 
   @Test
+  void credentialFreeComponentUploadIsLeftToRepositoryAuthorization() throws Exception {
+    StubAuthenticationService authentication = new StubAuthenticationService(Optional.empty());
+    RecordingSecurityService security = new RecordingSecurityService(AccessDecision.deny("should not be checked"));
+    SecurityManagementFilter filter = filter(authentication, security, false);
+    ResponseState response = new ResponseState();
+    ChainState chain = new ChainState();
+
+    filter.doFilter(
+        request("POST", "/service/rest/v1/components", Map.of(), Map.of("repository", "raw-hosted")),
+        response.proxy(),
+        chain);
+
+    assertEquals(0, security.decisions);
+    assertEquals(1, chain.calls);
+    assertEquals(0, response.status);
+  }
+
+  @Test
+  void componentUploadWithInvalidCredentialsOrNoRepositoryStillChallenges() throws Exception {
+    StubAuthenticationService authentication = new StubAuthenticationService(Optional.empty());
+    SecurityManagementFilter filter =
+        filter(authentication, new RecordingSecurityService(AccessDecision.allow()), false);
+    ResponseState invalidCredentials = new ResponseState();
+    ChainState invalidCredentialsChain = new ChainState();
+    ResponseState missingRepository = new ResponseState();
+    ChainState missingRepositoryChain = new ChainState();
+
+    filter.doFilter(
+        request("POST", "/service/rest/v1/components",
+            Map.of("Authorization", "Basic aW52YWxpZDppbnZhbGlk"), Map.of("repository", "raw-hosted")),
+        invalidCredentials.proxy(),
+        invalidCredentialsChain);
+    filter.doFilter(
+        request("POST", "/service/rest/v1/components"),
+        missingRepository.proxy(),
+        missingRepositoryChain);
+
+    assertEquals(0, invalidCredentialsChain.calls);
+    assertEquals(HttpServletResponse.SC_UNAUTHORIZED, invalidCredentials.status);
+    assertEquals(0, missingRepositoryChain.calls);
+    assertEquals(HttpServletResponse.SC_UNAUTHORIZED, missingRepository.status);
+  }
+
+  @Test
   void internalBlobStoreListRequiresBlobStoreReadPermission() throws Exception {
     StubAuthenticationService authentication = new StubAuthenticationService(Optional.of(subject("admin")));
     RecordingSecurityService security = new RecordingSecurityService(AccessDecision.deny("missing permission"));
@@ -820,6 +923,11 @@ class SecurityManagementFilterTest {
   }
 
   private static HttpServletRequest request(String method, String uri, Map<String, String> headers) {
+    return request(method, uri, headers, Map.of());
+  }
+
+  private static HttpServletRequest request(
+      String method, String uri, Map<String, String> headers, Map<String, String> parameters) {
     Map<String, Object> attributes = new LinkedHashMap<>();
     return (HttpServletRequest) Proxy.newProxyInstance(
         SecurityManagementFilterTest.class.getClassLoader(),
@@ -829,6 +937,7 @@ class SecurityManagementFilterTest {
           case "getRequestURI" -> uri;
           case "getContextPath" -> "";
           case "getHeader" -> headers.get(String.valueOf(args[0]));
+          case "getParameter" -> parameters.get(String.valueOf(args[0]));
           case "getDispatcherType" -> DispatcherType.REQUEST;
           case "getAttribute" -> attributes.get(String.valueOf(args[0]));
           case "setAttribute" -> {
