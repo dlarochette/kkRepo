@@ -837,7 +837,8 @@ class SecurityAuthenticationServiceTest {
     // so revocation on another replica is effective on every replica, not only on the one that
     // performed the eviction.
     assertFalse(content.isPresent());
-    verify(cache).evict("StagingToken.secret");
+    // Header credentials are cached under the "header:" key namespace.
+    verify(cache).evict("header:StagingToken.secret");
   }
 
   @Test
