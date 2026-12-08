@@ -2,6 +2,7 @@ package com.github.klboke.kkrepo.server.security;
 
 import com.github.klboke.kkrepo.auth.PermissionSubject;
 import java.io.Serializable;
+import java.util.Set;
 
 /**
  * Authenticated identity attached to one request.
@@ -14,6 +15,13 @@ import java.io.Serializable;
  * concurrent cancel or rotation. {@code null} means "unknown" (an entry written by an older
  * replica, or a subject built by a caller that does not authenticate an API key); such a subject is
  * re-resolved against the shared row before it can authorize anything.
+ *
+ * <p>Every {@code with*} copy keeps all other components, so neither the staging restriction nor
+ * the API key generation can be dropped by a later copy.
+ *
+ * @param apiKeyGeneration fingerprint of the API key secret this subject authenticated with (never
+ *     the stored hash itself); bearers issued from the subject persist it, so a key reset on any
+ *     replica invalidates them even when another replica still caches the old credential.
  */
 public record AuthenticatedSubject(
     String source,
@@ -21,6 +29,8 @@ public record AuthenticatedSubject(
     String realmId,
     Long apiKeyId,
     PermissionSubject permissionSubject,
+    Set<String> externalRoleNames,
+    String apiKeyGeneration,
     Boolean stagingToken,
     String stagingSession) implements Serializable {
   public static final String REQUEST_ATTRIBUTE = AuthenticatedSubject.class.getName();
@@ -32,7 +42,19 @@ public record AuthenticatedSubject(
       String realmId,
       Long apiKeyId,
       PermissionSubject permissionSubject) {
-    this(source, userId, realmId, apiKeyId, permissionSubject, null, null);
+    this(source, userId, realmId, apiKeyId, permissionSubject, null, null, null, null);
+  }
+
+  AuthenticatedSubject withExternalRoleNames(Set<String> names) {
+    return new AuthenticatedSubject(
+        source, userId, realmId, apiKeyId, permissionSubject, names, apiKeyGeneration,
+        stagingToken, stagingSession);
+  }
+
+  AuthenticatedSubject withApiKeyGeneration(String generation) {
+    return new AuthenticatedSubject(
+        source, userId, realmId, apiKeyId, permissionSubject, externalRoleNames, generation,
+        stagingToken, stagingSession);
   }
 
   /** True only when this subject is proven to come from a staging session credential. */
@@ -48,12 +70,14 @@ public record AuthenticatedSubject(
   /** Returns a copy bound to {@code session}, keeping an existing staging classification. */
   public AuthenticatedSubject withStagingSession(String session) {
     return new AuthenticatedSubject(
-        source, userId, realmId, apiKeyId, permissionSubject, Boolean.TRUE, session);
+        source, userId, realmId, apiKeyId, permissionSubject, externalRoleNames, apiKeyGeneration,
+        Boolean.TRUE, session);
   }
 
   /** Returns a copy proven to be an ordinary (non-staging) API key. */
   public AuthenticatedSubject asOrdinaryApiKey() {
     return new AuthenticatedSubject(
-        source, userId, realmId, apiKeyId, permissionSubject, Boolean.FALSE, null);
+        source, userId, realmId, apiKeyId, permissionSubject, externalRoleNames, apiKeyGeneration,
+        Boolean.FALSE, null);
   }
 }
