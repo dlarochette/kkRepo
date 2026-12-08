@@ -2167,11 +2167,6 @@ class SecurityAuthenticationServiceTest {
     }
 
     @Override
-    public Optional<ApiKeyRecord> findApiKey(long id) {
-      return apiKeysByHash.values().stream().filter(apiKey -> apiKey.id() == id).findFirst();
-    }
-
-    @Override
     public void markApiKeyUsed(long id, LocalDateTime usedAt) {
       lastUsedApiKeyId = id;
     }
