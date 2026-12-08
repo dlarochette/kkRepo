@@ -509,8 +509,8 @@ class DockerAuthServiceTest {
         tokenDao, mock(DockerRegistryDao.class), authentication,
         mock(AccessDecisionService.class), 900);
     PermissionSubject permissions = new PermissionSubject("Local", "alice", Set.of("push"), null);
-    // The restored subject no longer knows its credential class (the API key row is no longer
-    // consulted for it).
+    // The restored subject does not carry its credential class: the bearer row alone must keep the
+    // session. (Once the key row is deleted, authenticateStoredSubject itself fails closed.)
     AuthenticatedSubject restored = new AuthenticatedSubject(
         "Local", "alice", "local", 9L, permissions);
     DockerAuthTokenDao.TokenRecord stored = new DockerAuthTokenDao.TokenRecord(

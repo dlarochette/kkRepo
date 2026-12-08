@@ -23,6 +23,8 @@ import com.github.klboke.kkrepo.server.conan.ConanAuthService;
 import com.github.klboke.kkrepo.server.docker.DockerAuthService;
 import com.github.klboke.kkrepo.server.proxy.ProxiedHttpClientFactory;
 import com.github.klboke.kkrepo.server.security.SecurityPayloads.ApiKeyCommand;
+import com.github.klboke.kkrepo.server.staging.StagingCredentialService;
+import com.github.klboke.kkrepo.server.staging.StagingScopes;
 import com.github.klboke.kkrepo.server.support.InMemorySharedCache;
 import com.github.klboke.kkrepo.server.support.dao.SecurityDaoAdapter;
 import java.nio.charset.StandardCharsets;
@@ -92,6 +94,27 @@ class ApiKeyRotationAcrossReplicasTest {
     MockHttpServletRequest newCredential = apiKeyRequest(newToken);
 
     assertRotationEnforced(oldCredential, newCredential);
+  }
+
+  @Test
+  void stagingBearerKeepsItsSessionAndKeyGenerationUntilTheKeyIsGone() {
+    String token = management.createApiKeyForOwnerUncached("Local", "alice",
+        new ApiKeyCommand(StagingCredentialService.DOMAIN, null, null, "staging", null,
+            List.of(StagingScopes.SESSION_PREFIX + 7), null, null, null)).token();
+    String bearer = nodeB.dockerBearer(apiKeyRequest(token));
+    for (Node node : List.of(nodeA, nodeB)) {
+      AuthenticatedSubject docker = node.docker.authenticateBearer(bearer).orElseThrow();
+      assertTrue(docker.isStagingToken());
+      assertEquals("7", docker.stagingSession());
+      assertNotNull(docker.apiKeyGeneration());
+    }
+
+    // Cancel, close or rotation deletes the staging key: the stored-bearer generation check then
+    // fails closed, so the bearer never reaches live content (nor the session any more).
+    db.apiKeys.clear();
+    for (Node node : List.of(nodeA, nodeB)) {
+      assertTrue(node.docker.authenticateBearer(bearer).isEmpty());
+    }
   }
 
   private void assertRotationEnforced(
