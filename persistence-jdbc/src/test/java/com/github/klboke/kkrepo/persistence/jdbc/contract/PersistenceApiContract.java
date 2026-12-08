@@ -6425,6 +6425,7 @@ public abstract class PersistenceApiContract {
           "alice",
           "realm-1",
           9L,
+          "3".repeat(64),
           TokenKind.USER,
           scopes,
           "7",
@@ -6460,6 +6461,8 @@ public abstract class PersistenceApiContract {
         inTransaction(() -> tokens.findValid(stagingHash, Instant.now()).orElseThrow());
     // The staging restriction is stored with the bearer so it survives the API-key revocation.
     assertEquals("7", staging.stagingSession());
+    // A staging bearer also keeps its key generation: stored bearers without one are rejected.
+    assertEquals("3".repeat(64), staging.subjectApiKeyGeneration());
     assertEquals(null, user.stagingSession());
     assertTrue(inTransaction(() -> tokens.scannerResourceAllowed(
         scannerHash, ScannerResourceKind.MANIFEST, "sha256:" + "c".repeat(64))));

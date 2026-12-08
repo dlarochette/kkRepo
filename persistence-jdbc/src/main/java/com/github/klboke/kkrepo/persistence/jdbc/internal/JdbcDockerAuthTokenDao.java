@@ -45,20 +45,6 @@ public class JdbcDockerAuthTokenDao implements com.github.klboke.kkrepo.persiste
       String userId,
       String realmId,
       Long apiKeyId,
-      TokenKind tokenKind,
-      List<Map<String, Object>> scopes,
-      String stagingSession,
-      Instant expiresAt) {
-    insert(tokenHash, source, userId, realmId, apiKeyId, null, tokenKind, scopes,
-        stagingSession, expiresAt);
-  }
-
-  public void insert(
-      String tokenHash,
-      String source,
-      String userId,
-      String realmId,
-      Long apiKeyId,
       String apiKeyGeneration,
       TokenKind tokenKind,
       List<Map<String, Object>> scopes,

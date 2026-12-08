@@ -30,6 +30,7 @@ public interface DockerAuthTokenDao {
       String userId,
       String realmId,
       Long apiKeyId,
+      String apiKeyGeneration,
       TokenKind tokenKind,
       List<Map<String, Object>> scopes,
       String stagingSession,
@@ -82,7 +83,7 @@ public interface DockerAuthTokenDao {
         Map<String, Object> scopes,
         Instant expiresAt) {
       this(tokenHash, subjectSource, subjectUserId, subjectRealmId, subjectApiKeyId,
-          tokenKind, scopes, expiresAt, null);
+          null, tokenKind, scopes, expiresAt, null);
     }
   }
 

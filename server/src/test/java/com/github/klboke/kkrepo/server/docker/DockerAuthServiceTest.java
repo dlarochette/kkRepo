@@ -167,7 +167,7 @@ class DockerAuthServiceTest {
         new PermissionSubject("Local", "anonymous", Set.of("single-repo-reader"), null));
     when(tokenDao.findValid(anyString(), any())).thenReturn(Optional.of(new DockerAuthTokenDao.TokenRecord(
         "hash", DockerAuthService.ANONYMOUS_SUBJECT_SOURCE, "anonymous", "local", null, null, TokenKind.USER,
-        Map.of("scopes", List.of()), Instant.now().plusSeconds(60))));
+        Map.of("scopes", List.of()), Instant.now().plusSeconds(60), null)));
     DockerAuthService service = new DockerAuthService(tokenDao, mock(DockerRegistryDao.class),
         authentication, mock(AccessDecisionService.class), 900);
     when(authentication.authenticateAnonymousFresh()).thenReturn(Optional.of(subject));
@@ -298,7 +298,8 @@ class DockerAuthServiceTest {
         null,
         TokenKind.SECURITY_SCANNER,
         Map.of("scopes", scopes.getValue()),
-        expiry.getValue());
+        expiry.getValue(),
+        null);
     when(tokenDao.findValid(any(String.class), any(Instant.class)))
         .thenReturn(Optional.of(stored));
     DockerAuthService.BearerAuthentication scannerAuthentication =
@@ -404,7 +405,8 @@ class DockerAuthServiceTest {
             "repository", "docker-hosted",
             "imageName", "team/app",
             "actions", List.of("pull")))),
-        Instant.now().plusSeconds(120));
+        Instant.now().plusSeconds(120),
+        null);
     when(tokenDao.findValid(any(String.class), any(Instant.class)))
         .thenReturn(Optional.of(stored));
     when(authentication.authenticateStoredSubject(
@@ -472,7 +474,7 @@ class DockerAuthServiceTest {
     PermissionSubject permissions =
         new PermissionSubject("Local", "alice", Set.of("docker-edit"), null);
     AuthenticatedSubject staging = new AuthenticatedSubject(
-        "Local", "alice", "local", 9L, permissions, null, null, Boolean.TRUE, "7");
+        "Local", "alice", "local", 9L, permissions, null, "gen-9", Boolean.TRUE, "7");
     MockHttpServletRequest request =
         new MockHttpServletRequest("GET", "/service/rest/v1/docker/token");
     when(authentication.authenticate(request)).thenReturn(Optional.of(staging));
@@ -491,7 +493,8 @@ class DockerAuthServiceTest {
         eq("alice"),
         eq("local"),
         eq(9L),
-        eq((String) null),
+        // The staging bearer keeps the key generation too: stored bearers without one are rejected.
+        eq("gen-9"),
         eq(TokenKind.USER),
         any(),
         eq("7"),
@@ -506,8 +509,8 @@ class DockerAuthServiceTest {
         tokenDao, mock(DockerRegistryDao.class), authentication,
         mock(AccessDecisionService.class), 900);
     PermissionSubject permissions = new PermissionSubject("Local", "alice", Set.of("push"), null);
-    // The API key row was deleted by cancel/rotation on another replica: the restored subject no
-    // longer knows its credential class.
+    // The restored subject no longer knows its credential class (the API key row is no longer
+    // consulted for it).
     AuthenticatedSubject restored = new AuthenticatedSubject(
         "Local", "alice", "local", 9L, permissions);
     DockerAuthTokenDao.TokenRecord stored = new DockerAuthTokenDao.TokenRecord(
@@ -516,7 +519,7 @@ class DockerAuthServiceTest {
         "alice",
         "local",
         9L,
-        null,
+        "gen-9",
         TokenKind.USER,
         Map.of("scopes", List.of(Map.of(
             "repository", "docker-hosted",
@@ -526,7 +529,7 @@ class DockerAuthServiceTest {
         "7");
     when(tokenDao.findValid(any(String.class), any(Instant.class)))
         .thenReturn(Optional.of(stored));
-    when(authentication.authenticateStoredSubject("Local", "alice", "local", 9L, null))
+    when(authentication.authenticateStoredSubject("Local", "alice", "local", 9L, "gen-9"))
         .thenReturn(Optional.of(restored));
     when(authentication.stagingSessionOf(restored)).thenReturn(Optional.empty());
 
