@@ -53,7 +53,7 @@ echo
 
 trunk_versions=$(for file in $(git ls-tree -r --name-only "$trunk" -- 'persistence-mysql/src/main/resources/db/migration/mysql' 'persistence-postgresql/src/main/resources/db/migration/postgresql'); do
   basename "$file" | sed -n 's/^V\([0-9][0-9]*\)__.*/\1/p'
-done | sort -un)
+done | sort -un | tr '\n' ' ')
 echo "highest upstream Flyway version: $(echo "$trunk_versions" | tail -1)"
 echo
 
