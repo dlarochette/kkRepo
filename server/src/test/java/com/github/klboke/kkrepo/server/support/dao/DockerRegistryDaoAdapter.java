@@ -150,6 +150,16 @@ public class DockerRegistryDaoAdapter implements DockerRegistryDao {
   }
 
   @Override
+  public List<CleanupTag> listCleanupTagPage(long repositoryId, long afterTagId, int limit) {
+    throw new UnsupportedOperationException();
+  }
+
+  @Override
+  public Optional<CleanupTag> findCleanupTag(long repositoryId, long tagId) {
+    throw new UnsupportedOperationException();
+  }
+
+  @Override
   public List<CleanupTagCandidate> listTagCleanupCandidates(long arg0, int arg1) {
     throw new UnsupportedOperationException();
   }
@@ -166,6 +176,12 @@ public class DockerRegistryDaoAdapter implements DockerRegistryDao {
 
   @Override
   public boolean referencedDigestExists(long arg0, String arg1, String arg2) {
+    throw new UnsupportedOperationException();
+  }
+
+  @Override
+  public Optional<String> findMissingReferencedDigest(
+      long repositoryId, String imageName, List<String> digests) {
     throw new UnsupportedOperationException();
   }
 

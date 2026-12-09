@@ -3,6 +3,7 @@ package com.github.klboke.kkrepo.server.securityscan;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -32,13 +33,17 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 
 class SecurityScanTaskWorkerTest {
   @Test
   void claimsExecutesAndRecordsACompletedTask() {
-    Fixture fixture = new Fixture();
+    Fixture fixture = new Fixture(4);
     try {
       fixture.worker.runOnce();
+      verify(fixture.coordinator).claim(anyString(), eq(1));
       verify(fixture.executor).execute(fixture.task);
       verify(fixture.metrics).recordTask(
           eq("MAVEN2"), eq(ScanStage.CATALOG_AND_MATCH),
@@ -52,7 +57,7 @@ class SecurityScanTaskWorkerTest {
   void containsClaimFailureAndSupersededTask() {
     Fixture claimFailure = new Fixture();
     try {
-      when(claimFailure.coordinator.claim(anyString()))
+      when(claimFailure.coordinator.claim(anyString(), eq(1)))
           .thenThrow(new IllegalStateException("database unavailable"));
       claimFailure.worker.runOnce();
       verify(claimFailure.executor, never()).execute(any());
@@ -118,6 +123,53 @@ class SecurityScanTaskWorkerTest {
           any());
     } finally {
       unexpected.worker.shutdown();
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void defersCapacityRejectionAtTheAttemptLimitUsingTheAdapterDelay(boolean interrupted) {
+    Fixture fixture = new Fixture();
+    try {
+      var capacity = new ScannerCapacityException(60);
+      when(fixture.task.attempts()).thenReturn(5);
+      when(fixture.executor.execute(fixture.task)).thenAnswer(invocation -> {
+        if (interrupted) Thread.currentThread().interrupt();
+        throw capacity;
+      });
+      Instant before = Instant.now();
+
+      fixture.worker.runOnce();
+
+      var nextAttempt = ArgumentCaptor.forClass(Instant.class);
+      verify(fixture.finalizer).deferForCapacity(
+          eq(fixture.task), eq(capacity), nextAttempt.capture());
+      assertTrue(nextAttempt.getValue().isAfter(before.plusSeconds(60)));
+      assertFalse(nextAttempt.getValue().isAfter(Instant.now().plusSeconds(61)));
+      verify(fixture.finalizer, never()).failCurrentTask(any(), any(), any(), anyBoolean(), any());
+      verify(fixture.adapter, never()).cancel(anyString());
+      verify(fixture.metrics).recordTask(eq("MAVEN2"), any(), any(), eq("deferred"), any());
+    } finally {
+      fixture.worker.shutdown();
+    }
+  }
+
+  @Test
+  void recordsLeaseLossWhenDeferringARejectedScan() {
+    Fixture fixture = new Fixture();
+    try {
+      var capacity = new ScannerCapacityException(17);
+      when(fixture.executor.execute(fixture.task)).thenThrow(capacity);
+      doThrow(new SecurityScanFinalizer.LostSecurityScanLeaseException(5L))
+          .when(fixture.finalizer).deferForCapacity(eq(fixture.task), eq(capacity), any());
+
+      fixture.worker.runOnce();
+
+      verify(fixture.metrics).recordTask(eq("MAVEN2"), any(), any(), eq("lease_lost"), any());
+      verify(fixture.finalizer, never()).failCurrentTask(any(), any(), any(), anyBoolean(), any());
+      verify(fixture.adapter, never()).cancel(anyString());
+    } finally {
+      fixture.worker.shutdown();
     }
   }
 
@@ -300,7 +352,7 @@ class SecurityScanTaskWorkerTest {
     try {
       when(fixture.coordinator.claimExpiredExhausted(anyString()))
           .thenReturn(List.of(fixture.task));
-      when(fixture.coordinator.claim(anyString())).thenReturn(List.of());
+      when(fixture.coordinator.claim(anyString(), eq(1))).thenReturn(List.of());
 
       fixture.worker.runOnce();
 
@@ -330,8 +382,12 @@ class SecurityScanTaskWorkerTest {
     final SecurityScanTaskWorker worker;
 
     Fixture() {
+      this(1);
+    }
+
+    Fixture(int batchSize) {
       properties.setEnabled(true);
-      properties.getWorker().setBatchSize(1);
+      properties.getWorker().setBatchSize(batchSize);
       properties.getWorker().setLeaseSeconds(30);
       properties.getWorker().setHeartbeatSeconds(5);
       properties.getWorker().setMaxBackoffSeconds(30);
@@ -343,7 +399,7 @@ class SecurityScanTaskWorkerTest {
       when(task.requestReason()).thenReturn(RequestReason.MANUAL);
       when(task.attempts()).thenReturn(1);
       when(task.maxAttempts()).thenReturn(5);
-      when(coordinator.claim(anyString())).thenReturn(List.of(task));
+      when(coordinator.claim(anyString(), eq(1))).thenReturn(List.of(task));
       when(assets.findAssetById(10L)).thenReturn(Optional.of(new AssetRecord(
           10L, 1L, null, 11L, RepositoryFormat.MAVEN2, "demo.jar", new byte[32],
           "demo.jar", "artifact", "application/java-archive", 8L,

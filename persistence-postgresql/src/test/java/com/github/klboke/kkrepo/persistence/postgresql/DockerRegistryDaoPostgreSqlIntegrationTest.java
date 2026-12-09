@@ -30,10 +30,39 @@ class DockerRegistryDaoPostgreSqlIntegrationTest extends PostgreSqlIntegrationTe
   private static final String REFERENCE_DIGEST = "sha256:" + "b".repeat(64);
 
   @Test
+  void tagsSupportCursorPagination() {
+    long repositoryId = insertRepository("docker-tags", "docker");
+    AssetDao assetDao = new JdbcAssetDao(jdbc(), jsonColumns());
+    long assetId = assetDao.insertAsset(asset(repositoryId));
+    DockerRegistryDao dao = new JdbcDockerRegistryDao(jdbc(), jsonColumns(), dialect());
+    inTransaction(() -> {
+      DockerManifestRecord manifest = dao.upsertManifest(manifest(repositoryId, assetId, 0));
+      for (String tag : List.of("v3", "v1", "v2")) {
+        dao.upsertTag(tag(repositoryId, manifest, tag));
+      }
+      DockerManifestRecord otherImage = dao.upsertManifest(
+          manifest(repositoryId, assetId, 0, "acme/other"));
+      dao.upsertTag(tag(repositoryId, otherImage, "v2.5"));
+
+      long otherRepositoryId = insertRepository("docker-tags-other", "docker");
+      long otherAssetId = assetDao.insertAsset(asset(otherRepositoryId));
+      DockerManifestRecord otherRepository = dao.upsertManifest(
+          manifest(otherRepositoryId, otherAssetId, 0));
+      dao.upsertTag(tag(otherRepositoryId, otherRepository, "v2.6"));
+    });
+
+    assertEquals(List.of("v1", "v2"), dao.listTags(repositoryId, IMAGE_NAME, null, 2));
+    assertEquals(List.of("v1", "v2"), dao.listTags(repositoryId, IMAGE_NAME, "", 2));
+    assertEquals(List.of("v3"), dao.listTags(repositoryId, IMAGE_NAME, "v2", 2));
+    assertEquals(List.of(), dao.listTags(repositoryId, IMAGE_NAME, "v3", 2));
+    assertEquals(List.of("v2", "v3"), dao.listTags(repositoryId, IMAGE_NAME, "v1.5", 2));
+  }
+
+  @Test
   void catalogSupportsCursorPagination() {
     long repositoryId = insertRepository("docker-catalog", "docker");
     long assetId = new JdbcAssetDao(jdbc(), jsonColumns()).insertAsset(asset(repositoryId));
-    DockerRegistryDao dao = new JdbcDockerRegistryDao(jdbc(), jsonColumns());
+    DockerRegistryDao dao = new JdbcDockerRegistryDao(jdbc(), jsonColumns(), dialect());
     for (String image : List.of("acme/alpha", "acme/beta", "acme/gamma")) {
       dao.upsertManifest(manifest(repositoryId, assetId, 0, image));
     }
@@ -65,7 +94,7 @@ class DockerRegistryDaoPostgreSqlIntegrationTest extends PostgreSqlIntegrationTe
     assertEquals(1, manifestIds.stream().distinct().count());
     assertEquals(1, jdbc().queryForObject(
         "SELECT COUNT(*) FROM docker_manifest WHERE repository_id = ?", Integer.class, repositoryId));
-    var search = new JdbcDockerRegistryDao(jdbc(), jsonColumns());
+    var search = new JdbcDockerRegistryDao(jdbc(), jsonColumns(), dialect());
     var rows = search.searchTagsByRepositoryIds(List.of(repositoryId), "ACME", null, 10);
     assertEquals(1, rows.size());
     assertEquals("latest", rows.getFirst().version());
@@ -80,7 +109,7 @@ class DockerRegistryDaoPostgreSqlIntegrationTest extends PostgreSqlIntegrationTe
     assertTrue(search.searchTagsByRepositoryIds(List.of(repositoryId), null,
         com.github.klboke.kkrepo.persistence.jdbc.api.ComponentDao.ComponentSearchCursor.after(rows.getFirst()), 10).isEmpty());
 
-    DockerRegistryDao dao = new JdbcDockerRegistryDao(jdbc(), jsonColumns());
+    DockerRegistryDao dao = new JdbcDockerRegistryDao(jdbc(), jsonColumns(), dialect());
     DockerManifestRecord manifest = dao.findManifestByDigest(
         repositoryId, IMAGE_NAME, MANIFEST_DIGEST).orElseThrow();
     assertEquals(manifest.id(), dao.findManifestByTag(
@@ -98,7 +127,7 @@ class DockerRegistryDaoPostgreSqlIntegrationTest extends PostgreSqlIntegrationTe
       long repositoryId, long assetId, CyclicBarrier start, int writerIndex) {
     return () -> {
       start.await();
-      DockerRegistryDao dao = new JdbcDockerRegistryDao(jdbc(), jsonColumns());
+      DockerRegistryDao dao = new JdbcDockerRegistryDao(jdbc(), jsonColumns(), dialect());
       return inTransaction(() -> {
         DockerManifestRecord manifest = dao.upsertManifest(
             manifest(repositoryId, assetId, writerIndex));
@@ -195,13 +224,17 @@ class DockerRegistryDaoPostgreSqlIntegrationTest extends PostgreSqlIntegrationTe
   }
 
   private static DockerTagRecord tag(long repositoryId, DockerManifestRecord manifest) {
+    return tag(repositoryId, manifest, "latest");
+  }
+
+  private static DockerTagRecord tag(long repositoryId, DockerManifestRecord manifest, String tag) {
     return new DockerTagRecord(
         null,
         repositoryId,
-        IMAGE_NAME,
-        JdbcDockerRegistryDao.hash(IMAGE_NAME),
-        "latest",
-        JdbcDockerRegistryDao.hash("latest"),
+        manifest.imageName(),
+        JdbcDockerRegistryDao.hash(manifest.imageName()),
+        tag,
+        JdbcDockerRegistryDao.hash(tag),
         manifest.id(),
         MANIFEST_DIGEST,
         "concurrency-test",

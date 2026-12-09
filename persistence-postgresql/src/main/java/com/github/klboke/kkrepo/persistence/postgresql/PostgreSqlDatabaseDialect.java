@@ -18,13 +18,21 @@ import java.sql.SQLException;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.OptionalLong;
 import java.util.regex.Pattern;
 import org.postgresql.util.PGobject;
 import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcOperations;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.PreparedStatementSetter;
 
 /** PostgreSQL 12+ implementation of the shared persistence dialect contracts. */
 public final class PostgreSqlDatabaseDialect implements DatabaseDialect {
+  @Override
+  public String persistenceHash(String expression) {
+    return "sha256(convert_to(" + expression + ", 'UTF8') || decode('00', 'hex'))";
+  }
+
   private final PostgreSqlJsonPersistenceDialect json = new PostgreSqlJsonPersistenceDialect();
   private final AlpinePersistenceDialect alpine = new PostgreSqlAlpinePersistenceDialect();
   private final RPersistenceDialect r = new PostgreSqlRPersistenceDialect();
@@ -45,6 +53,11 @@ public final class PostgreSqlDatabaseDialect implements DatabaseDialect {
   @Override
   public DatabaseType type() {
     return DatabaseType.POSTGRESQL;
+  }
+
+  @Override
+  public String foreignKeyReferenceLock() {
+    return "FOR KEY SHARE";
   }
 
   @Override
@@ -401,6 +414,11 @@ public final class PostgreSqlDatabaseDialect implements DatabaseDialect {
     }
 
     @Override
+    public String extractJson(String column, String... path) {
+      return column(column) + " #> '" + path(path) + "'";
+    }
+
+    @Override
     public String extractText(String column, String... path) {
       return column(column) + " #>> '" + path(path) + "'";
     }
@@ -429,6 +447,17 @@ public final class PostgreSqlDatabaseDialect implements DatabaseDialect {
           SELECT CAST(value AS BIGINT) AS %s
           FROM jsonb_array_elements_text(CAST(? AS jsonb)) AS scope(value)
           """.formatted(alias);
+    }
+
+    @Override
+    public String textArrayContainsIgnoreCase(String arrayColumn, String valueExpression) {
+      return """
+          EXISTS (
+            SELECT 1
+            FROM jsonb_array_elements_text(CAST(%s AS jsonb)) AS array_element(element_text)
+            WHERE LOWER(array_element.element_text) = LOWER(%s)
+          )
+          """.formatted(arrayColumn, valueExpression);
     }
 
     private static String column(String value) {
@@ -507,6 +536,36 @@ public final class PostgreSqlDatabaseDialect implements DatabaseDialect {
 
     private PostgreSqlSecurityPersistenceDialect(JsonPersistenceDialect json) {
       this.json = json;
+    }
+
+    @Override
+    public String claimScanCandidatesSql() {
+      // Keep the parent lookup parameterized even when only a few candidates are pending.
+      return """
+          SELECT c.*
+          FROM security_scan_candidate c
+          JOIN LATERAL (
+            SELECT a.id FROM asset a WHERE a.id = c.asset_id
+            LIMIT 1 FOR KEY SHARE SKIP LOCKED
+          ) locked_asset ON TRUE
+          WHERE c.pending = TRUE
+          ORDER BY c.changed_at, c.asset_id
+          LIMIT ?
+          FOR UPDATE OF c SKIP LOCKED
+          """;
+    }
+
+    @Override
+    public OptionalLong insertCandidateTask(
+        JdbcTemplate jdbc, String sql, PreparedStatementSetter bind) {
+      return jdbc.query(sql + " ON CONFLICT (dedupe_key) DO NOTHING RETURNING id", bind,
+          rs -> rs.next() ? OptionalLong.of(rs.getLong(1)) : OptionalLong.empty());
+    }
+
+    @Override
+    public boolean insertCandidateState(
+        JdbcTemplate jdbc, String sql, PreparedStatementSetter bind) {
+      return jdbc.update(sql + " ON CONFLICT (asset_id, profile_id) DO NOTHING", bind) > 0;
     }
 
     @Override

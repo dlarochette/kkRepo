@@ -65,7 +65,8 @@ public class SecurityScanTaskWorker {
     this.adapter = adapter;
     this.workerId = hostName() + "-" + UUID.randomUUID();
     this.taskExecutor =
-        Executors.newFixedThreadPool(properties.getWorker().getBatchSize(), Thread.ofVirtual().factory());
+        Executors.newFixedThreadPool(
+            Math.max(1, responseMemoryBudget.maxConcurrentTasks()), Thread.ofVirtual().factory());
     this.heartbeatExecutor =
         Executors.newScheduledThreadPool(
             Math.min(2, properties.getWorker().getBatchSize()), Thread.ofVirtual().factory());
@@ -81,7 +82,8 @@ public class SecurityScanTaskWorker {
     reapExpiredExhaustedTasks();
     List<ScanTask> tasks;
     try {
-      tasks = coordinator.claim(workerId);
+      // Fixed-delay polling waits for this batch to finish before claiming the next one.
+      tasks = coordinator.claim(workerId, responseMemoryBudget.maxConcurrentTasks());
     } catch (RuntimeException e) {
       log.warn("Failed claiming security scan tasks", e);
       return;
@@ -160,6 +162,15 @@ public class SecurityScanTaskWorker {
     } catch (LostSecurityScanLeaseException e) {
       outcome = "lease_lost";
       log.debug("Security scan task {} was taken over by another worker", task.id());
+    } catch (ScannerCapacityException e) {
+      // The adapter confirmed rejection, even if shutdown interrupted the worker afterward.
+      boolean restoreInterrupt = stopHeartbeatAndClearInterrupt(finished, heartbeat, heartbeatGate);
+      outcome = "defer_error";
+      try {
+        outcome = deferForCapacity(task, e);
+      } finally {
+        if (restoreInterrupt) Thread.currentThread().interrupt();
+      }
     } catch (ScannerAdapterException e) {
       if (Thread.currentThread().isInterrupted()) {
         outcome = retryInterruptedTask(task, finished, heartbeat, heartbeatGate);
@@ -299,6 +310,18 @@ public class SecurityScanTaskWorker {
           Instant.now().plusSeconds(backoffSeconds(task.attempts())));
     } catch (LostSecurityScanLeaseException e) {
       log.debug("Did not update failed scan task after lease loss: {}", task.id());
+    }
+  }
+
+  private String deferForCapacity(ScanTask task, ScannerCapacityException failure) {
+    Instant nextAttemptAt = Instant.now().plusSeconds(failure.retryAfterSeconds())
+        .plusMillis(ThreadLocalRandom.current().nextLong(1, 1_001));
+    try {
+      finalizer.deferForCapacity(task, failure, nextAttemptAt);
+      return "deferred";
+    } catch (LostSecurityScanLeaseException e) {
+      log.debug("Did not defer scan task after lease loss: {}", task.id());
+      return "lease_lost";
     }
   }
 
