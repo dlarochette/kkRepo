@@ -62,6 +62,29 @@ class PostgreSqlMigrationCompatibilityTest extends PostgreSqlIntegrationTestSupp
   }
 
   @Test
+  void componentKeysetIndexCanResumeAnInterruptedConcurrentBuild() throws Exception {
+    String path = "db/migration/postgresql/V83__component_repository_keyset_index.sql";
+    try (InputStream stream = getClass().getResourceAsStream("/" + path + ".conf")) {
+      assertNotNull(stream);
+      assertEquals("executeInTransaction=false", new String(stream.readAllBytes(), StandardCharsets.UTF_8).trim());
+    }
+    jdbc().execute("DROP INDEX idx_component_repository_id");
+    jdbc().execute((org.springframework.jdbc.core.ConnectionCallback<Void>) connection -> {
+      org.springframework.jdbc.datasource.init.ScriptUtils.executeSqlScript(connection,
+          new org.springframework.core.io.support.EncodedResource(
+              new org.springframework.core.io.ClassPathResource(path), StandardCharsets.UTF_8));
+      return null;
+    });
+    assertEquals(
+        "CREATE INDEX idx_component_repository_id ON public.component USING btree (repository_id, id)",
+        jdbc().queryForObject("""
+            SELECT pg_get_indexdef(i.indexrelid) FROM pg_index i
+            JOIN pg_class c ON c.oid = i.indexrelid
+            WHERE c.relname = 'idx_component_repository_id' AND i.indisvalid
+            """, String.class));
+  }
+
+  @Test
   void bearerGenerationMigrationRerunsOverAPartiallyAppliedSchema() {
     jdbc().execute("ALTER TABLE conan_auth_token DROP COLUMN api_key_generation");
     jdbc().execute((org.springframework.jdbc.core.ConnectionCallback<Void>) connection -> {
