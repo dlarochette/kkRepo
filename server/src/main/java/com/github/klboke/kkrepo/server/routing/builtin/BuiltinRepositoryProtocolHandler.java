@@ -10,6 +10,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.klboke.kkrepo.auth.PermissionSubject;
 import com.github.klboke.kkrepo.core.RepositoryFormat;
 import com.github.klboke.kkrepo.core.RepositoryType;
+import com.github.klboke.kkrepo.core.http.UriPathDecoder;
 import com.github.klboke.kkrepo.protocol.maven.path.MavenPath;
 import com.github.klboke.kkrepo.protocol.maven.path.MavenPathParser;
 import com.github.klboke.kkrepo.protocol.cargo.CargoPath;
@@ -1809,6 +1810,16 @@ public class BuiltinRepositoryProtocolHandler implements LegacyRepositoryProtoco
   }
 
   private String extractMavenPath(String name, HttpServletRequest request) {
+    // RepositorySecurityFilter decodes the path once, like Nexus, so `+` and `%2B` name the same
+    // asset; decoding it again here would turn `%252B` into `+`.
+    Object normalized =
+        request.getAttribute(RepositorySecurityFilter.NORMALIZED_REPOSITORY_PATH_ATTRIBUTE);
+    if (normalized instanceof String path) {
+      if (path.isEmpty()) {
+        throw new MavenExceptions.MavenNotFoundException("Missing path");
+      }
+      return path;
+    }
     String uri = request.getRequestURI();
     String prefix = RepositoryUrlPrefix.path(request) + name + "/";
     int idx = uri.indexOf(prefix);
@@ -1819,7 +1830,11 @@ public class BuiltinRepositoryProtocolHandler implements LegacyRepositoryProtoco
     if (rest.isEmpty()) {
       throw new MavenExceptions.MavenNotFoundException("Missing path");
     }
-    return rest;
+    try {
+      return UriPathDecoder.decodePath(rest);
+    } catch (IllegalArgumentException e) {
+      throw new MavenExceptions.BadRequestException(e.getMessage());
+    }
   }
 
   private String extractRepositoryPath(String name, HttpServletRequest request, boolean allowEmpty) {
