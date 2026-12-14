@@ -259,8 +259,9 @@ public class RepositorySecurityFilter extends OncePerRequestFilter {
     if (authenticated.isEmpty()) {
       boolean explicitCredential = terraformUrlToken != null
           || authenticationService.hasPresentedCredentials(request);
+      // Nexus model: a credential-free request runs as the anonymous user for every action, so
+      // its roles alone decide reads, writes and deletes. Denials below challenge for credentials.
       authenticated = !explicitCredential
-              && target.readOnly(repository.get().format())
               && !isSwiftLogin(repository.get(), target)
               && !isConanCredentialRoute(repository.get(), target)
           ? authenticationService.authenticateAnonymous()
@@ -274,6 +275,14 @@ public class RepositorySecurityFilter extends OncePerRequestFilter {
     request.setAttribute(AuthenticatedSubject.REQUEST_ATTRIBUTE, authenticated.get());
     if (stagingCredentials != null) {
       stagingCredentials.bind(request, authenticated.get());
+    }
+
+    if (target.componentUploadRoute()
+        && ComponentUploadAccess.authorizesEachDestination(repository.get().format())) {
+      // Like Nexus, Raw and Maven uploads are authorized per destination path; ComponentUploadService
+      // checks every computed path before writing, since the request itself names no path.
+      filterChain.doFilter(request, response);
+      return;
     }
 
     RepositoryRecord permissionRepository = repository.get();

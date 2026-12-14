@@ -28,6 +28,11 @@ import org.springframework.jdbc.core.JdbcOperations;
 
 /** MySQL 8 implementation of the shared persistence dialect contracts. */
 public final class MySqlDatabaseDialect implements DatabaseDialect {
+  @Override
+  public String persistenceHash(String expression) {
+    return "UNHEX(SHA2(CONCAT(" + expression + ", CHAR(0)), 256))";
+  }
+
   private final MySqlJsonPersistenceDialect json = new MySqlJsonPersistenceDialect();
   private final AlpinePersistenceDialect alpine = new MySqlAlpinePersistenceDialect();
   private final RPersistenceDialect r = new MySqlRPersistenceDialect();
@@ -69,6 +74,11 @@ public final class MySqlDatabaseDialect implements DatabaseDialect {
   @Override
   public String tableReferenceWithPreferredIndex(String tableName, String indexName) {
     return tableName + " FORCE INDEX (" + indexName + ")";
+  }
+
+  @Override
+  public String dockerDigestPrefix(String assetAlias) {
+    return assetAlias + ".docker_digest_prefix";
   }
 
   @Override
@@ -646,6 +656,20 @@ public final class MySqlDatabaseDialect implements DatabaseDialect {
 
     private MySqlSecurityPersistenceDialect(JsonPersistenceDialect json) {
       this.json = json;
+    }
+
+    @Override
+    public String claimScanCandidatesSql() {
+      return """
+          SELECT c.*
+          FROM asset a
+          JOIN security_scan_candidate c ON c.asset_id = a.id
+          WHERE c.pending = TRUE
+          ORDER BY c.changed_at, c.asset_id
+          LIMIT ?
+          FOR SHARE OF a SKIP LOCKED
+          FOR UPDATE OF c SKIP LOCKED
+          """;
     }
 
     @Override
