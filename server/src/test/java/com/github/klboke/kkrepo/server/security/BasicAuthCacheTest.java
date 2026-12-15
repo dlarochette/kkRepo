@@ -90,6 +90,26 @@ class BasicAuthCacheTest {
   }
 
   @Test
+  void stagingClassificationSurvivesTheSharedTier() {
+    SharedCache shared = new InMemorySharedCache();
+    BasicAuthCache writer = new BasicAuthCache(shared, true, 60, 5);
+    BasicAuthCache reader = new BasicAuthCache(shared, true, 60, 5);
+    AuthenticatedSubject base = new AuthenticatedSubject(
+        "local", "alice", "local", 7L,
+        new PermissionSubject("local", "alice", Set.of("developers"), null));
+    AuthenticatedSubject staging = base.withStagingSession("session-1");
+    AuthenticatedSubject ordinary = base.asOrdinaryApiKey();
+
+    for (AuthenticatedSubject subject : java.util.List.of(base, staging, ordinary)) {
+      String password = "secret-" + subject.stagingToken();
+      writer.find("alice", password, () -> Optional.of(subject));
+      AuthenticatedSubject cached = reader.find("alice", password, Optional::empty).orElseThrow();
+      assertEquals(subject.stagingToken(), cached.stagingToken());
+      assertEquals(subject.stagingSession(), cached.stagingSession());
+    }
+  }
+
+  @Test
   void negativeCredentialRoundTripsThroughSharedTierAcrossReplicas() {
     SharedCache shared = new InMemorySharedCache();
     BasicAuthCache writer = new BasicAuthCache(shared, true, 60, 5);

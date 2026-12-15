@@ -1,5 +1,6 @@
 package com.github.klboke.kkrepo.server.security;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.github.klboke.kkrepo.auth.PermissionSubject;
 import java.io.Serializable;
 import java.util.Set;
@@ -57,12 +58,22 @@ public record AuthenticatedSubject(
         stagingToken, stagingSession);
   }
 
-  /** True only when this subject is proven to come from a staging session credential. */
+  /**
+   * True only when this subject is proven to come from a staging session credential.
+   *
+   * <p>Ignored by Jackson: the derived boolean would otherwise shadow the nullable {@code
+   * stagingToken} record component during serialization and turn "unknown" into {@code false}.
+   */
+  @JsonIgnore
   public boolean isStagingToken() {
     return Boolean.TRUE.equals(stagingToken);
   }
 
-  /** True when the shared row already classified this credential (staging or ordinary). */
+  /**
+   * True when the shared row already classified this credential (staging or ordinary). Ignored by
+   * Jackson for the same reason as {@link #isStagingToken()}.
+   */
+  @JsonIgnore
   public boolean hasStagingClassification() {
     return stagingToken != null;
   }
