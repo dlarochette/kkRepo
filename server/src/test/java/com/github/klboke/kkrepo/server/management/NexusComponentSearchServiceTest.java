@@ -42,7 +42,7 @@ import com.github.klboke.kkrepo.server.management.NexusComponentSearchService.Se
 import com.github.klboke.kkrepo.server.raw.RawHostedService;
 import com.github.klboke.kkrepo.server.repositories.RepositoryCatalogCache;
 import com.github.klboke.kkrepo.server.repositories.RepositoryCatalogCache.RepositoryCatalog;
-import com.github.klboke.kkrepo.server.runtime.RepositoryRuntimeRegistry;
+import com.github.klboke.kkrepo.server.maven.RepositoryRuntimeRegistry;
 import com.github.klboke.kkrepo.server.security.ForwardedHeaderPolicy;
 import com.github.klboke.kkrepo.server.security.SecurityManagementService.RepositoryAccessMode;
 import jakarta.servlet.http.HttpServletRequest;
