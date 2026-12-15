@@ -656,7 +656,8 @@ public class MavenProxyService {
   }
 
   private static String buildRemoteUrl(String base, String path) {
-    return RemoteUrlBuilder.repositoryPathString(base, path);
+    // Maven paths are decoded at the request boundary; requesting `1.0%2Bbuild` raw would fetch `1.0+build`.
+    return RemoteUrlBuilder.decodedRepositoryPathString(base, path);
   }
 
   private static String stringAttr(Map<String, Object> attrs, String key) {
