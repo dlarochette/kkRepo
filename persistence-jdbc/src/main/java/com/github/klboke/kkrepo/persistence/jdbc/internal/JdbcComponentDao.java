@@ -150,6 +150,20 @@ public class JdbcComponentDao implements com.github.klboke.kkrepo.persistence.jd
   }
 
   @Override
+  public Map<Long, Map<String, Object>> findAttributesByIds(List<Long> ids) {
+    if (ids.isEmpty()) return Map.of();
+    String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
+    return jdbcTemplate.query(
+        "SELECT id, attributes_json FROM component WHERE id IN (" + placeholders + ")", rs -> {
+          Map<Long, Map<String, Object>> attributes = new LinkedHashMap<>();
+          while (rs.next()) {
+            attributes.put(rs.getLong("id"), jsonColumns.read(rs.getString("attributes_json")));
+          }
+          return attributes;
+        }, ids.toArray());
+  }
+
+  @Override
   @org.springframework.transaction.annotation.Transactional(
       propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
   public Optional<ComponentRecord> findByIdForUpdate(long componentId) {

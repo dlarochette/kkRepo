@@ -15,6 +15,9 @@ public interface ComponentDao {
   Optional<ComponentRecord> findById(long componentId);
 
   /** Locks the native component identity for cleanup revalidation. */
+  /** Reads only the attributes for a bounded page of visible components. */
+  Map<Long, Map<String, Object>> findAttributesByIds(List<Long> ids);
+
   default Optional<ComponentRecord> findByIdForUpdate(long componentId) {
     return findById(componentId);
   }

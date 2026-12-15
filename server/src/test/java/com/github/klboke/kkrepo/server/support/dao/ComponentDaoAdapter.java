@@ -21,6 +21,11 @@ public class ComponentDaoAdapter implements ComponentDao {
   }
 
   @Override
+  public java.util.Map<Long, java.util.Map<String, Object>> findAttributesByIds(java.util.List<Long> arg0) {
+    throw new UnsupportedOperationException();
+  }
+
+  @Override
   public long countByRepositoryId(long arg0) {
     throw new UnsupportedOperationException();
   }
