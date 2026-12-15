@@ -17,7 +17,8 @@ running Nexus. It is not a compatibility claim.
 | kkRepo baseline | `klboke/kkRepo` `upstream/main` | `6b72b3f12936404f26dc065965ba073d9938e1ba` |
 | kkRepo reviewed head (before this correction) | `docs/nexus-rest-api-review` | `f1c801ba087296248309812737021875d24baaf7` |
 | kkRepo staging branch, reference only | PR #455 `feat/multi-repo-staging` head | `ef7132e4874d10a731ce36e8fbbc35760ca447b4` |
-| kkRepo component search head (inventory source) | `feat/rest-v1-search` | `f5bb68c63e97bd022f55fc18bad69d009ce991b3` |
+| kkRepo component search head | `feat/rest-v1-search` | `f5bb68c63e97bd022f55fc18bad69d009ce991b3` |
+| this integration branch (inventory source) | #455, #653 and the other open PRs | `8e1a11ffd0f44612c58a5bad1fc8965d9512ec1f` |
 
 The endpoint list contains 462 `/v1` method/path pairs, including the three `PATCH /v1/evaluation*`
 routes of the pinned client README.
@@ -52,7 +53,8 @@ heads are reported separately, always with their SHA.
 | `upstream/main` (baseline) | `6b72b3f1` | 44/462 |
 | `docs/nexus-rest-api-review` (PR head) | `f1c801ba` | 44/462, identical matched set to main |
 | `feat/multi-repo-staging` (PR #455, not merged) | `ef7132e` | 52/462 |
-| `feat/rest-v1-search` (#653, inventory source) | `f5bb68c6` | 45/462, main plus `GET /v1/search` |
+| `feat/rest-v1-search` (#653) | `f5bb68c6` | 45/462, main plus `GET /v1/search` |
+| this integration branch (inventory source) | `8e1a11ff` | 53/462, the #455 set plus `GET /v1/search` |
 
 Regenerate the inventory from a git ref without checking it out:
 

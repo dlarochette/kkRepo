@@ -2,18 +2,18 @@
 
 Reference endpoint list: `sonatype-nexus-community/nexus-repo-api-client-go` at `17645c8ed520893e2515e8bd76202b537b1acc24` (462 `/v1` method/path pairs).
 
-kkRepo baseline: `f94c70513f9889703fc11d1d4576e1978e0fe1ad` -- 45/462 exact method/path matches.
+kkRepo baseline: `8e1a11ffd0f44612c58a5bad1fc8965d9512ec1f` -- 53/462 exact method/path matches.
 
 `yes` means an exact method/path match exists under `/service/rest/v1`, derived from Spring `@RestController` annotations; `no` means the Nexus-shaped path is absent (functional equivalents may exist under `/internal`). A `yes` is not evidence of wire or behavioral compatibility: schemas, status codes, headers and paging still need a `compat-test` case.
 
 Regenerate with:
 
-    python3 scripts/nexus-rest-api-inventory.py --git-ref f94c70513f9889703fc11d1d4576e1978e0fe1ad
+    python3 scripts/nexus-rest-api-inventory.py --git-ref 8e1a11ffd0f44612c58a5bad1fc8965d9512ec1f
 
 | Area | Method | Path | kkRepo |
 | --- | --- | --- | --- |
 | apikeys | PUT | `/v1/apikeys/encryption/re-encrypt` | no |
-| assets | GET | `/v1/assets` | no |
+| assets | GET | `/v1/assets` | yes |
 | assets | DELETE | `/v1/assets/{id}` | yes |
 | assets | GET | `/v1/assets/{id}` | yes |
 | azureblobstore | POST | `/v1/azureblobstore/test-connection` | no |
@@ -47,10 +47,10 @@ Regenerate with:
 | cleanup-policies | DELETE | `/v1/cleanup-policies/{name}` | no |
 | cleanup-policies | GET | `/v1/cleanup-policies/{name}` | no |
 | cleanup-policies | PUT | `/v1/cleanup-policies/{policyName}` | no |
-| components | GET | `/v1/components` | no |
+| components | GET | `/v1/components` | yes |
 | components | POST | `/v1/components` | yes |
 | components | DELETE | `/v1/components/{id}` | no |
-| components | GET | `/v1/components/{id}` | no |
+| components | GET | `/v1/components/{id}` | yes |
 | configuration | GET | `/v1/configuration` | no |
 | configuration | PUT | `/v1/configuration` | no |
 | configuration | GET | `/v1/configuration/assets` | no |
@@ -106,7 +106,7 @@ Regenerate with:
 | plan | PUT | `/v1/plan/{planId}` | no |
 | recovery-mode | DELETE | `/v1/recovery-mode` | no |
 | recovery-mode | POST | `/v1/recovery-mode` | no |
-| repositories | GET | `/v1/repositories` | no |
+| repositories | GET | `/v1/repositories` | yes |
 | repositories | POST | `/v1/repositories/alpine/group` | no |
 | repositories | GET | `/v1/repositories/alpine/group/{repositoryName}` | no |
 | repositories | PUT | `/v1/repositories/alpine/group/{repositoryName}` | no |
@@ -315,7 +315,7 @@ Regenerate with:
 | repositories | GET | `/v1/repositories/yum/proxy/{repositoryName}` | no |
 | repositories | PUT | `/v1/repositories/yum/proxy/{repositoryName}` | no |
 | repositories | DELETE | `/v1/repositories/{repositoryName}` | no |
-| repositories | GET | `/v1/repositories/{repositoryName}` | no |
+| repositories | GET | `/v1/repositories/{repositoryName}` | yes |
 | repositories | DELETE | `/v1/repositories/{repositoryName}/browse` | no |
 | repositories | GET | `/v1/repositories/{repositoryName}/browse` | no |
 | repositories | GET | `/v1/repositories/{repositoryName}/evaluation-settings` | no |
@@ -443,9 +443,9 @@ Regenerate with:
 | security | DELETE | `/v1/security/users/{userId}/{realm}/user-token-reset` | no |
 | staging | POST | `/v1/staging/delete` | no |
 | staging | POST | `/v1/staging/move/{destination}` | no |
-| status | GET | `/v1/status` | no |
-| status | GET | `/v1/status/check` | no |
-| status | GET | `/v1/status/writable` | no |
+| status | GET | `/v1/status` | yes |
+| status | GET | `/v1/status/check` | yes |
+| status | GET | `/v1/status/writable` | yes |
 | support | POST | `/v1/support/supportzip` | no |
 | support | POST | `/v1/support/supportzippath` | no |
 | system | GET | `/v1/system/eula` | no |
