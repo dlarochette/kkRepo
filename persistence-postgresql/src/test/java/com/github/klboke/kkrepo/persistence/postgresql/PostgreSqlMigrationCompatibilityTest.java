@@ -85,6 +85,33 @@ class PostgreSqlMigrationCompatibilityTest extends PostgreSqlIntegrationTestSupp
   }
 
   @Test
+  void namePrefixIndexesCanResumeAnInterruptedConcurrentBuild() throws Exception {
+    String path = "db/migration/postgresql/V84__component_name_prefix_indexes.sql";
+    try (InputStream stream = getClass().getResourceAsStream("/" + path + ".conf")) {
+      assertNotNull(stream);
+      assertEquals("executeInTransaction=false", new String(stream.readAllBytes(), StandardCharsets.UTF_8).trim());
+    }
+    jdbc().execute("DROP INDEX idx_component_repo_name_prefix");
+    jdbc().execute((org.springframework.jdbc.core.ConnectionCallback<Void>) connection -> {
+      org.springframework.jdbc.datasource.init.ScriptUtils.executeSqlScript(connection,
+          new org.springframework.core.io.support.EncodedResource(
+              new org.springframework.core.io.ClassPathResource(path), StandardCharsets.UTF_8));
+      return null;
+    });
+    java.util.List<String> definitions = jdbc().queryForList("""
+        SELECT pg_get_indexdef(i.indexrelid) FROM pg_index i
+        JOIN pg_class c ON c.oid = i.indexrelid
+        WHERE c.relname IN ('idx_component_repo_name_prefix', 'idx_component_repo_namespace_prefix') AND i.indisvalid
+        ORDER BY c.relname
+        """, String.class);
+    assertEquals(2, definitions.size(), definitions.toString());
+    for (String definition : definitions) {
+      assertTrue(definition.contains("(repository_id, ") && !definition.contains("lower(")
+          && definition.endsWith("191) COLLATE \"C\", id)"), definition);
+    }
+  }
+
+  @Test
   void bearerGenerationMigrationRerunsOverAPartiallyAppliedSchema() {
     jdbc().execute("ALTER TABLE conan_auth_token DROP COLUMN api_key_generation");
     jdbc().execute((org.springframework.jdbc.core.ConnectionCallback<Void>) connection -> {
