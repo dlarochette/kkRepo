@@ -1,11 +1,11 @@
 package com.github.klboke.kkrepo.server.management;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.github.klboke.kkrepo.auth.PermissionSubject;
 import com.github.klboke.kkrepo.persistence.jdbc.api.RepositoryDao;
 import com.github.klboke.kkrepo.persistence.jdbc.api.model.RepositoryRecord;
 import com.github.klboke.kkrepo.server.config.RepositoryUrlPrefix;
 import com.github.klboke.kkrepo.server.management.NexusAssetManagementService.AssetDetailView;
-import com.github.klboke.kkrepo.server.management.NexusAssetManagementService.AssetPage;
 import com.github.klboke.kkrepo.server.management.NexusAssetManagementService.AssetSummaryView;
 import com.github.klboke.kkrepo.server.security.AuthenticatedSubject;
 import com.github.klboke.kkrepo.server.security.ForwardedHeaderPolicy;
@@ -56,7 +56,7 @@ public class NexusStagingManagementService {
     return ids.isStagingId(id);
   }
 
-  public AssetPage searchAssets(
+  public StagingAssetPage searchAssets(
       String repositoryName,
       String stagingSession,
       String continuationToken,
@@ -78,7 +78,7 @@ public class NexusStagingManagementService {
     }
     String next = items.size() > page.size()
         ? new NexusAssetIdCodec().encodeContinuation(view.session().id(), last) : null;
-    return new AssetPage(List.copyOf(page), next);
+    return new StagingAssetPage(List.copyOf(page), next);
   }
 
   public AssetDetailView getAsset(String id, HttpServletRequest request) {
@@ -330,6 +330,12 @@ public class NexusStagingManagementService {
   }
 
   private record ComponentIdentity(String identityHash, StagingComponent component) {
+  }
+
+  /** Asset summaries of a staging session, in the asset page shape kept before search assets. */
+  public record StagingAssetPage(
+      List<AssetSummaryView> items,
+      @JsonInclude(JsonInclude.Include.ALWAYS) String continuationToken) {
   }
 
   public record ComponentPage(List<ComponentView> items, String continuationToken) {

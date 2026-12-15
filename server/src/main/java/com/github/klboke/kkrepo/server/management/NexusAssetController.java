@@ -7,6 +7,7 @@ import com.github.klboke.kkrepo.server.management.NexusAssetManagementService.As
 import com.github.klboke.kkrepo.server.management.NexusAssetManagementService.AssetPage;
 import com.github.klboke.kkrepo.server.management.NexusAssetManagementService.InvalidSearchRequestException;
 import com.github.klboke.kkrepo.server.management.NexusAssetManagementService.UnsupportedAssetDeleteException;
+import com.github.klboke.kkrepo.server.management.NexusComponentSearchService.SearchCriteria;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.Map;
 import java.util.Set;
@@ -26,24 +27,31 @@ import org.springframework.web.server.ResponseStatusException;
 @RequestMapping("/service/rest/v1")
 public class NexusAssetController {
   private static final Set<String> SUPPORTED_SEARCH_PARAMETERS =
-      Set.of("repository", "name", "continuationToken", "stagingSession");
+      Set.of("repository", "format", "group", "name", "version", "q", "continuationToken",
+          "stagingSession");
 
   private final NexusAssetManagementService service;
   private final NexusStagingManagementService staging;
+  private final NexusComponentSearchService searchService;
 
-  public NexusAssetController(NexusAssetManagementService service) {
-    this(service, null);
+  public NexusAssetController(
+      NexusAssetManagementService service, NexusComponentSearchService searchService) {
+    this(service, null, searchService);
   }
 
   @Autowired
   public NexusAssetController(
-      NexusAssetManagementService service, NexusStagingManagementService staging) {
+      NexusAssetManagementService service,
+      NexusStagingManagementService staging,
+      NexusComponentSearchService searchService) {
     this.service = service;
     this.staging = staging;
+    this.searchService = searchService;
   }
 
+  /** {@link AssetPage}, or a staging session's {@code StagingAssetPage}. */
   @GetMapping("/search/assets")
-  public AssetPage search(
+  public Object search(
       @RequestParam Map<String, String> parameters,
       HttpServletRequest request) {
     String unsupported = parameters.keySet().stream()
@@ -61,15 +69,21 @@ public class NexusAssetController {
           parameters.get("repository"), stagingSession,
           parameters.get("continuationToken"), request);
     }
-    return service.search(
-        parameters.get("repository"),
-        parameters.get("name"),
+    return searchService.searchAssets(
+        new SearchCriteria(
+            parameters.get("repository"),
+            parameters.get("format"),
+            parameters.get("group"),
+            parameters.get("name"),
+            parameters.get("version"),
+            parameters.get("q")),
         parameters.get("continuationToken"),
         request);
   }
 
+  /** {@link AssetPage}, or a staging session's {@code StagingAssetPage}. */
   @GetMapping("/assets")
-  public AssetPage assets(
+  public Object assets(
       @RequestParam Map<String, String> parameters,
       HttpServletRequest request) {
     String stagingSession = parameters.get("stagingSession");
