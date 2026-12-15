@@ -218,8 +218,7 @@ class MavenProxyServiceTest {
           new EmptyAssetDao(), new FixedBlobStorageRegistry(new CountingBlobStorage()), writer,
           new RecordingProxyStateDao(), upstream, null,
           new AssetMetadataCache(new InMemorySharedCache(), false, 0, 0));
-      MavenGroupService group = new MavenGroupService(
-          null, proxy, null, null, null, null, null, null, id -> false);
+      MavenGroupService group = new MavenGroupService(null, proxy, null, null, null, null);
       RepositoryRuntime member = runtime();
       RepositoryRuntime groupRuntime = new RepositoryRuntime(
           11, "maven-group", RepositoryFormat.MAVEN2, RepositoryType.GROUP, "maven2-group", true, 1L, null,
