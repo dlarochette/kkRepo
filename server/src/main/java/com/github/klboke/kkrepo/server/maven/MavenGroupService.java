@@ -185,6 +185,9 @@ public class MavenGroupService {
       MavenPath path,
       CachedAssetMetadata snapshot,
       Instant now) {
+    if (!LiteralPercentPaths.isTrusted(snapshot.path(), snapshot)) {
+      return false;
+    }
     int ttl = group.effectiveContentMaxAgeMinutesOrDefault();
     Optional<NexusLikeCacheInfo> cacheInfo = NexusLikeCacheInfo.fromAttributes(snapshot.attributes());
     if (cacheController != null && cacheInfo.isPresent()) {
@@ -215,7 +218,9 @@ public class MavenGroupService {
       // Another request may replace a nested group's row after dispatch selected its response.
       // Only promote a source snapshot valid for this request's nested-group policy generation;
       // never stamp bytes selected under another projection with the outer group's current token.
-      memberSnapshot.filter(snapshot -> !member.isGroup()
+      memberSnapshot.filter(snapshot -> member.isHosted()
+              || LiteralPercentPaths.isTrusted(path.path(), snapshot))
+          .filter(snapshot -> !member.isGroup()
               || isGroupCacheFresh(member, path, snapshot, Instant.now()))
           .ifPresent(snapshot -> writer.referenceCachedAsset(group, path, snapshot, "group", member.name()));
     } catch (RuntimeException e) {
@@ -298,6 +303,9 @@ public class MavenGroupService {
       CachedAssetMetadata snapshot,
       int ttl,
       Instant now) {
+    if (!LiteralPercentPaths.isTrusted(snapshot.path(), snapshot)) {
+      return false;
+    }
     Optional<NexusLikeCacheInfo> cacheInfo = NexusLikeCacheInfo.fromAttributes(snapshot.attributes());
     if (cacheController != null && cacheInfo.isPresent()) {
       return !cacheController.isStale(group.id(), NexusCacheType.METADATA, cacheInfo.get(), ttl, now);
