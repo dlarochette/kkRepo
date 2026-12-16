@@ -220,7 +220,8 @@ public class MavenProxyService {
     if (fresh) {
       return serveCached(cached.get(), headOnly, path);
     }
-    if (negativeCache != null && negativeCache.isNotFoundCached(runtime, path)) {
+    if (negativeCache != null
+        && negativeCache.isNotFoundCached(runtime, LiteralPercentPaths.upstreamKey(path.path()))) {
       throw new MavenExceptions.MavenNotFoundException(path.path());
     }
     if (proxyStateDao.isBlocked(runtime.id(), now)) {
@@ -330,7 +331,9 @@ public class MavenProxyService {
   private Optional<Instant> publishTime(
       RepositoryRuntime runtime, String groupId, String artifactId, String version,
       MavenPath requested) {
-    byte[] key = PersistenceHashes.sha256(runtime.proxyRemoteUrl(), groupId, artifactId, version);
+    byte[] key = PersistenceHashes.sha256(
+        runtime.proxyRemoteUrl(), LiteralPercentPaths.upstreamKey(groupId),
+        LiteralPercentPaths.upstreamKey(artifactId), LiteralPercentPaths.upstreamKey(version));
     Optional<PublicationTime> known = publicationTimes == null
         ? Optional.empty() : publicationTimes.find(runtime.id(), key);
     Instant now = clock.instant();
@@ -485,11 +488,11 @@ public class MavenProxyService {
           // without re-reading MySQL on their next hit.
           assetMetadataCache.touchVerified(runtime.id(), path.path(), now, attributes);
           proxyStateDao.recordSuccess(runtime.id(), now);
-          if (negativeCache != null) negativeCache.invalidate(runtime, path);
+          if (negativeCache != null) negativeCache.invalidate(runtime, LiteralPercentPaths.upstreamKey(path.path()));
           return serveCached(cached.get(), headOnly, path);
         }
         if (status >= 200 && status < 300) {
-          if (negativeCache != null) negativeCache.invalidate(runtime, path);
+          if (negativeCache != null) negativeCache.invalidate(runtime, LiteralPercentPaths.upstreamKey(path.path()));
           if (headOnly) {
             proxyStateDao.recordSuccess(runtime.id(), now);
             // An uncached HEAD has no bytes from which to create a scan subject. The first GET
@@ -504,7 +507,9 @@ public class MavenProxyService {
           if (cached.isPresent()) {
             return serveCached(cached.get(), headOnly, path);
           }
-          if (status == 404 && negativeCache != null) negativeCache.rememberNotFound(runtime, path);
+          if (status == 404 && negativeCache != null) {
+            negativeCache.rememberNotFound(runtime, LiteralPercentPaths.upstreamKey(path.path()));
+          }
           throw new MavenExceptions.MavenNotFoundException(path.path());
         }
         return handleUpstreamFailure(runtime, path, cached, headOnly,

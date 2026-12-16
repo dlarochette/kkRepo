@@ -228,7 +228,7 @@ class MavenProxyServiceReleaseAgeTest {
       verify(fixture.cache, never()).find(eq(10L), eq(full), any());
     }
     // A denial must never be remembered as "not found": the version matures later.
-    verify(fixture.negativeCache, never()).rememberNotFound(any(RepositoryRuntime.class), any(MavenPath.class));
+    verify(fixture.negativeCache, never()).rememberNotFound(any(RepositoryRuntime.class), any(String.class));
   }
 
   @Test
@@ -332,6 +332,34 @@ class MavenProxyServiceReleaseAgeTest {
         () -> fixture.service.get(
             runtime(FORTY_EIGHT_HOURS, "https://other-upstream.example/maven2/"),
             path("com/acme/demo/1.2/demo-1.2.jar"), false));
+  }
+
+  @Test
+  void publishTimeOfThePlusVersionDoesNotAnswerForTheLiteralEscape() {
+    Fixture fixture = fixture();
+    var runtime = runtime(FORTY_EIGHT_HOURS);
+    var times = new HashMap<String, MavenPublicationTimesDao.PublicationTime>();
+    fixture.service.setPublicationTimes(new MavenPublicationTimesDao() {
+      @Override
+      public Optional<PublicationTime> find(long repositoryId, byte[] versionKey) {
+        return Optional.ofNullable(times.get(HexFormat.of().formatHex(versionKey)));
+      }
+
+      @Override
+      public void record(long repositoryId, byte[] versionKey, PublicationTime time) {
+        times.put(HexFormat.of().formatHex(versionKey), time);
+      }
+    });
+    // Recorded before paths were decoded, from the pom of 1.0+b.7.
+    times.put(
+        HexFormat.of().formatHex(PersistenceHashes.sha256(
+            runtime.proxyRemoteUrl(), "com.acme", "demo", "1.0%2Bb.7")),
+        new MavenPublicationTimesDao.PublicationTime(NOW.minus(Duration.ofDays(10)), NOW));
+    fixture.pom("1.0%2Bb.7", NOW.minus(Duration.ofHours(1)));
+
+    assertThrows(
+        ReleaseAgeDeniedException.class,
+        () -> fixture.service.get(runtime, path("com/acme/demo/1.0%2Bb.7/demo-1.0%2Bb.7.jar"), false));
   }
 
   @Test
