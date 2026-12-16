@@ -51,10 +51,10 @@ trunk=$(git rev-parse "$UPSTREAM/$UPSTREAM_BRANCH") || { echo "no $UPSTREAM/$UPS
 echo "trunk $UPSTREAM/$UPSTREAM_BRANCH = $(git rev-parse --short "$trunk") $(git log -1 --format=%s "$trunk")"
 echo
 
-trunk_versions=$(for file in $(git ls-tree -r --name-only "$trunk" -- 'persistence-mysql/src/main/resources/db/migration/mysql' 'persistence-postgresql/src/main/resources/db/migration/postgresql'); do
+trunk_versions=$(for file in $(git ls-tree -r --name-only "$trunk" -- 'persistence/mysql/src/main/resources/db/migration/mysql' 'persistence/postgresql/src/main/resources/db/migration/postgresql'); do
   basename "$file" | sed -n 's/^V\([0-9][0-9]*\)__.*/\1/p'
 done | sort -un | tr '\n' ' ')
-echo "highest upstream Flyway version: $(echo "$trunk_versions" | tail -1)"
+echo "highest upstream Flyway version: $(echo "$trunk_versions" | awk '{print $NF}')"
 echo
 
 declared_versions=""
@@ -89,7 +89,7 @@ for branch in $BRANCHES; do
     problem "$branch conflicts with trunk${shown:+: $shown}"
   fi
 
-  versions=$(for file in $(git diff --name-only "$base..$branch" -- 'persistence-mysql/src/main/resources/db/migration/mysql/V*.sql' 'persistence-postgresql/src/main/resources/db/migration/postgresql/V*.sql'); do
+  versions=$(for file in $(git diff --name-only "$base..$branch" -- '*db/migration/mysql/V*.sql' '*db/migration/postgresql/V*.sql'); do
     basename "$file" | sed -n 's/^V\([0-9][0-9]*\)__.*/\1/p'
   done | sort -un | tr '\n' ' ')
   collisions=""
