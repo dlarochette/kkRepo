@@ -105,13 +105,20 @@ final class RecentIssueSmokeChecks {
     var page = request(base, "GET", search, null, true);
     assertEquals(200, page.statusCode(), page.body());
     String id = JSON.readTree(page.body()).required("items").required(0).required("id").asText();
+    String components = "/service/rest/v1/components?repository=issue-raw";
+    String componentId = JSON.readTree(request(base, "GET", components, null, true).body())
+        .required("items").required(0).required("id").asText();
 
     // #645: each endpoint must perform a first login, even when the Basic cache is enabled.
     assertAll(
         () -> assertEquals(id, firstAssetRead(context, base + search, "migrated-search")
             .required("items").required(0).required("id").asText()),
         () -> assertEquals("file.txt", firstAssetRead(context, base + "/service/rest/v1/assets/" + id,
-            "migrated-detail").required("path").asText()));
+            "migrated-detail").required("path").asText()),
+        () -> assertEquals(componentId, firstAssetRead(context, base + components, "migrated-components")
+            .required("items").required(0).required("id").asText()),
+        () -> assertEquals(componentId, firstAssetRead(context, base + "/service/rest/v1/components/" + componentId,
+            "migrated-component").required("id").asText()));
   }
 
   private static JsonNode firstAssetRead(ConfigurableApplicationContext context, String url, String userId)

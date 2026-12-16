@@ -33,7 +33,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.util.UriUtils;
 
 /**
@@ -254,7 +253,6 @@ public class NexusAssetManagementService {
     return response.status();
   }
 
-  @Transactional(readOnly = true)
   public ComponentPage components(
       String repositoryName, String continuationToken, HttpServletRequest request) {
     if (repositoryName == null || repositoryName.isBlank()) {
@@ -296,7 +294,6 @@ public class NexusAssetManagementService {
     return new ComponentPage(List.copyOf(items), next);
   }
 
-  @Transactional(readOnly = true)
   public ComponentSummaryView getComponent(String id, HttpServletRequest request) {
     NexusComponentIdCodec componentIds = new NexusComponentIdCodec();
     NexusComponentIdCodec.Decoded decoded;
