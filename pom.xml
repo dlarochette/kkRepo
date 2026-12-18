@@ -35,6 +35,8 @@
     <module>protocols/r/spec</module>
     <module>protocols/huggingface/spec</module>
     <module>protocols/gitlfs/spec</module>
+    <module>protocols/openvsx/spec</module>
+    <module>protocols/openvsx/runtime</module>
     <module>protocols/go/spec</module>
     <module>protocols/helm/spec</module>
     <module>protocols/docker/spec</module>
@@ -330,6 +332,16 @@
       <dependency>
         <groupId>com.github.klboke</groupId>
         <artifactId>kkrepo-protocol-gitlfs</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.github.klboke</groupId>
+        <artifactId>kkrepo-protocol-openvsx</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.github.klboke</groupId>
+        <artifactId>kkrepo-protocol-openvsx-runtime</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
