@@ -197,6 +197,10 @@ KKREPO_SECURITY_AUTHORIZATION_CACHE_TTL_MINUTES=10
 KKREPO_CATALOG_CACHE_BROADCAST_BACKEND=mysql
 ```
 
+Asset writes update one of 16 database counters per repository, selected by storage path. Readers sum these counters and the original repository counter, which also tracks bulk invalidation.
+
+During a rolling upgrade from 1.5.2, older replicas read only the original counter and may serve cached metadata for a changed or deleted path until the entry expires or the replica stops. The default entry TTL is 60 seconds for hits and 5 seconds for misses.
+
 If cache issues are suspected, restart one replica at a time and verify behavior through shared database state.
 
 ## Monitoring
@@ -235,12 +239,16 @@ Before upgrading:
 - For Terraform, upload a hosted module/provider and run Terraform 0.13 plus the current stable `terraform init` through a group; verify the proxied provider, SHA256SUMS, detached signature, lock file, and URL-token redaction in diagnostics.
 - For Ansible, build and publish a collection with Ansible 2.9 and current ansible-core, then install its dependency through a group; verify duplicate-version rejection, proxy install, artifact SHA-256, import-task recovery, and reads through another replica.
 
+When upgrading from 1.4.0, stop all 1.4.0 replicas before starting the new version. Startup re-encrypts affected repository proxy credentials with the currently configured `kkrepo.security.encryption.credential-secret`. Older replicas can still use the old key for those same records.
+
 Recommended rollout:
 
 1. Deploy one new replica.
 2. Verify health, admin UI, browse UI, and key repositories.
 3. Roll through remaining replicas.
 4. Keep the previous artifact/image available for rollback.
+
+CLI user tokens: start issuing them (Browse > **My Token**, `UserToken` domain) only after every replica runs a version that supports them. A replica on an older version does not restrict a user token to HTTP Basic, and it ignores the key generation that makes a reset revoke Docker and Conan bearer tokens on every replica. The same applies after a rollback: delete existing user tokens before or right after you roll back.
 
 If database migrations have run, rollback may require database restore rather than only redeploying the old image. See [Database Backends](database-backends.md) for backend-specific recovery commands.
 

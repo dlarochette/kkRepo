@@ -1049,8 +1049,13 @@ BLOCK_VULNERABILITY
 | `POLICY` | 20 | 策略或结果有效期变更 |
 | `CONTENT` | 0 | 新增、替换制品或 backfill |
 
-固定档位由应用层校验和数据库 `CHECK` 约束共同保证。worker 对一个精确 status 使用
-`UNION ALL` 分别读取四个优先级的可执行时间范围，每个分支最多读取一个 batch：
+固定档位由应用层校验和数据库 `CHECK` 约束共同保证。每次普通领取都优先处理 `MANUAL`，
+然后按 `CONTENT` → `VULNERABILITY_DATABASE` → `POLICY` 轮换本轮优先的自动任务档位。
+剩余名额按原优先级补足。每个副本在进程内独立推进轮换，重启后从第一档开始。任务和租约
+由共享数据库保存。
+
+worker 对一个精确 status 使用 `UNION ALL` 分别读取四个优先级的可执行时间范围，
+每个分支最多读取一个 batch：
 
 ```sql
 SELECT id, priority, requested_at, eligible_at
@@ -1066,15 +1071,16 @@ FROM (
   UNION ALL
   -- priority 25、20、0 使用相同的有界分支
 ) claimable
-ORDER BY priority DESC, eligible_at, requested_at, id
+ORDER BY CASE WHEN priority = ? THEN 26 ELSE priority END DESC,
+         eligible_at, requested_at, id
 LIMIT ?;
 ```
 
 `PENDING`、`RETRY_WAIT` 分别执行上述查询；过期 `RUNNING` 候选使用
 `lease_until < CURRENT_TIMESTAMP`。每个 status 的外层排序最多处理四倍 batch size，
-不会随数据库中的未来任务或已耗尽任务数量增长。三个最多为 batch size 的候选集在 JVM
-中按 `priority DESC, eligible_at, requested_at, id` 归并，随后只对准备领取的 id
-用主键重新校验条件并执行
+不会随数据库中的未来任务或已耗尽任务数量增长。排序表达式把本轮选中的自动档位临时排到
+其他自动任务之前。三个最多为 batch size 的候选集在 JVM 中按相同规则归并，同一档位按
+`eligible_at, requested_at, id` 排序，随后只对准备领取的 id 用主键重新校验条件并执行
 `FOR UPDATE SKIP LOCKED`，直到拿满 batch。这样不会为了跨 status 排序而锁住最终不
 领取的行，多个副本选择到同一候选时也只有一个能持有行锁。
 
@@ -1328,7 +1334,12 @@ task 却被标记 COMPLETE 的状态。
   Helm ephemeral-storage limit 为 `9 GiB`；预算必须始终小于实际 volume，二者调整时
   必须同步压测。
 - 禁止执行归档中的二进制、脚本和 package lifecycle hook。
-- 禁止设备文件、FIFO、socket、hard link 和逃逸工作区的 symlink。
+- 禁止设备文件、FIFO、socket 和逃逸归档根目录的链接。TAR symlink/hard link 与 CPIO
+  symlink 可使用归档内的相对目标；symlink 相对条目父目录解析，TAR hard link 相对
+  归档根目录解析。拒绝绝对目标、混合分隔符和 Unicode 路径绕过。只校验链接元数据，
+  不创建、不跟随链接，也不把带归档后缀的链接作为嵌套归档递归处理。CPIO 目标体
+  限制为 16 KiB、严格 UTF-8，并计入同一解压字节预算。ZIP symlink 保持拒绝；OCI
+  继续使用已有镜像文件系统元数据规则。Conda index 的读取独立于链接许可。
 - 规范化每个归档路径并拒绝绝对路径、`..` 和 Unicode/分隔符绕过。
 - 限制压缩层级、归档条目数、单文件大小、解压总量和压缩膨胀率。
 - `.rpm` 先有界解析 lead、signature/main header 和对齐，再识别其压缩方式并把内部
@@ -1693,7 +1704,7 @@ kkrepo.security-scanning.metrics-count-limit=10000
 kkrepo.security-scanning.max-response-bytes=67108864
 kkrepo.security-scanning.max-response-tokens=262144
 kkrepo.security-scanning.response-memory-budget-bytes=268435456
-kkrepo.security-scanning.worker.batch-size=4
+kkrepo.security-scanning.worker.batch-size=1
 kkrepo.security-scanning.worker.lease-seconds=300
 kkrepo.security-scanning.worker.heartbeat-seconds=60
 kkrepo.security-scanning.worker.max-attempts=5
@@ -1738,8 +1749,11 @@ component/finding 投影数量、嵌套列表和 component property 数量；不
 
 ```text
 reservation = 3 * max-response-bytes + 256 * max-response-tokens
-concurrency = min(worker.batch-size, response-memory-budget-bytes / reservation)
+concurrency = min(worker.batch-size, floor(response-memory-budget-bytes / reservation))
 ```
+
+每个 kkRepo 进程每轮最多领取 `concurrency` 个任务。按默认配置，每个任务预留 256 MiB，
+等于进程的响应内存预算，因此每个进程一次领取并执行一个任务，其他任务继续在数据库中等待。
 
 其中 byte 项覆盖 UTF-8/Base64 临时缓冲和 record 对文档 `byte[]` 的防御性复制，token
 项覆盖 record、集合、引用和标量对象开销。预算租约覆盖解析、校验和持久化全过程。
@@ -1904,7 +1918,8 @@ CI 不能依赖实时漏洞源返回固定 finding；fixture 必须可复现。
 ### 恶意输入
 
 - `../`、绝对路径、混合分隔符和 Unicode 路径逃逸。
-- symlink/hard link/device/FIFO/socket。
+- 合法 TAR/CPIO 链接与恶意 symlink/hard link 目标、device/FIFO/socket；归档后缀链接、
+  链接循环、CPIO 目标过大/无效编码以及链接条目数和字节预算。
 - zip/tar bomb、超多条目、深层嵌套、超大单文件。
 - RPM header/payload 截断、异常长度、CPIO 路径逃逸、特殊文件和嵌套 RPM。
 - checksum/size 不匹配。
