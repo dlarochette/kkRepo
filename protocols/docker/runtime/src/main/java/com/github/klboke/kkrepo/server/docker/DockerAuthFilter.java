@@ -132,12 +132,12 @@ public class DockerAuthFilter extends OncePerRequestFilter {
       return;
     }
     request.setAttribute(AuthenticatedSubject.REQUEST_ATTRIBUTE, subject.get());
+    target.bind(request);
     if (stagingCredentials != null) {
       // Docker clients cannot send X-KkRepo-Staging, so a staging token must bind its session on
       // every step of the push flow (upload start, blob upload, manifest PUT).
       stagingCredentials.bind(request, subject.get());
     }
-    target.bind(request);
     if (scannerToken) {
       request.setAttribute(RepositoryRequestAttributes.INTERNAL_SCANNER_REQUEST, true);
     }

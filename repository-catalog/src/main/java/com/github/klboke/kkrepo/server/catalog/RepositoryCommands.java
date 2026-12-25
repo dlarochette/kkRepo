@@ -573,7 +573,7 @@ public final class RepositoryCommands {
       this(memberNames, null, null);
     }
 
-    /** Constructor for callers that configure only the Docker writable member. */
+    /** Compatibility constructor for callers that configure only the Docker writable member. */
     public GroupSettings(List<String> memberNames, String writableMember) {
       this(memberNames, null, writableMember);
     }
