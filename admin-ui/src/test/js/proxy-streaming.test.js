@@ -22,11 +22,12 @@ function form(repo) {
     currentRecipe: () => ({ type: 'PROXY', format: element('repository-recipe').value.split('-')[0] }),
     textInputValue: id => element(id).value.trim(),
   };
-  for (const name of ['refreshDockerConnectorControls', 'refreshAptControls', 'refreshAlpineControls',
+  for (const name of ['refreshDockerConnectorControls', 'refreshAptControls', 'setAptSuites', 'refreshAlpineControls',
     'refreshRepositoryBlobStoreLock', 'refreshRepositoryRemoteDefaults', 'updateRequiredMarkers',
     'syncRepositoryRecipeCombobox', 'refreshRepositoryBlobStoreOptions', 'clearRequiredFieldErrors',
     'openFormModal', 'setConanManifestSettings', 'loadConanStatus', 'loadAptStatus', 'loadAlpineStatus',
     'loadArchStatus']) context[name] = () => {};
+  context.readAptSuites = () => [];
   vm.createContext(context);
   // admin.js declares this at top level; the fixtures only evaluate selected functions, so load the real one.
   vm.runInContext(source.slice(source.indexOf('const MINIMUM_RELEASE_AGE_FORMATS'),

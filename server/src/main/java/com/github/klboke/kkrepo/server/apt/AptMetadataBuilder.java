@@ -63,51 +63,55 @@ final class AptMetadataBuilder {
       AptRegistryDao.SuiteState state,
       AptSigningService.SigningMaterial key) {
     String distribution = state.distribution();
+    AptRepositorySettings.Suite suite = settings.suite(distribution);
+    List<String> components = suite == null ? List.of(settings.component()) : suite.components();
+    List<String> architectures = suite == null ? settings.architectures() : suite.architectures();
     long revision = state.desiredRevision();
     Instant createdAt = state.desiredAt() == null ? Instant.now() : state.desiredAt();
     String hiddenPrefix = ".apt/snapshots/" + distribution + "/" + revision + "/";
     LinkedHashMap<String, String> manifest = new LinkedHashMap<>();
     ArrayList<AptRelease.Checksum> releaseChecksums = new ArrayList<>();
     LinkedHashSet<String> indexArchitectures = new LinkedHashSet<>();
-    if (registry.listArchitectures(runtime.id(), distribution, settings.component())
-        .contains("all")) {
+    if (hasArchitectureAll(runtime.id(), distribution, components)) {
       indexArchitectures.add("all");
     }
-    indexArchitectures.addAll(settings.architectures());
+    indexArchitectures.addAll(architectures);
 
-    for (String architecture : indexArchitectures) {
-      String directory = "dists/" + distribution + "/" + settings.component()
-          + "/binary-" + architecture + "/";
-      String releaseDirectory = settings.component() + "/binary-" + architecture + "/";
-      Path packages = temporary("Packages");
-      try {
-        writePackages(
-            packages, runtime.id(), distribution, settings.component(), architecture);
-        storeIndex(
-            runtime, packages, "Packages", AptMediaTypes.TEXT, directory, releaseDirectory,
-            hiddenPrefix, distribution, revision, manifest, releaseChecksums);
-        for (Compression compression : Compression.values()) {
-          Path compressed = temporary(compression.filename());
-          try {
-            compress(packages, compressed, compression);
-            storeIndex(
-                runtime,
-                compressed,
-                compression.filename(),
-                compression.contentType(),
-                directory,
-                releaseDirectory,
-                hiddenPrefix,
-                distribution,
-                revision,
-                manifest,
-                releaseChecksums);
-          } finally {
-            deleteTemporary(compressed);
+    for (String component : components) {
+      for (String architecture : indexArchitectures) {
+        String directory = "dists/" + distribution + "/" + component
+            + "/binary-" + architecture + "/";
+        String releaseDirectory = component + "/binary-" + architecture + "/";
+        Path packages = temporary("Packages");
+        try {
+          writePackages(
+              packages, runtime.id(), distribution, component, architecture);
+          storeIndex(
+              runtime, packages, "Packages", AptMediaTypes.TEXT, directory, releaseDirectory,
+              hiddenPrefix, distribution, revision, manifest, releaseChecksums);
+          for (Compression compression : Compression.values()) {
+            Path compressed = temporary(compression.filename());
+            try {
+              compress(packages, compressed, compression);
+              storeIndex(
+                  runtime,
+                  compressed,
+                  compression.filename(),
+                  compression.contentType(),
+                  directory,
+                  releaseDirectory,
+                  hiddenPrefix,
+                  distribution,
+                  revision,
+                  manifest,
+                  releaseChecksums);
+            } finally {
+              deleteTemporary(compressed);
+            }
           }
+        } finally {
+          deleteTemporary(packages);
         }
-      } finally {
-        deleteTemporary(packages);
       }
     }
 
@@ -115,7 +119,7 @@ final class AptMetadataBuilder {
         .field("Origin", settings.origin())
         .field("Label", settings.label())
         .architectures(List.copyOf(indexArchitectures))
-        .components(List.of(settings.component()));
+        .components(components);
     if (settings.validUntilDays() != null && settings.validUntilDays() > 0) {
       releaseBuilder.validUntil(createdAt.plus(settings.validUntilDays(), ChronoUnit.DAYS));
     }
@@ -136,47 +140,64 @@ final class AptMetadataBuilder {
         Map.copyOf(manifest), digests(release).sha256(), key.revision(), createdAt);
   }
 
+  private boolean hasArchitectureAll(
+      long repositoryId, String distribution, List<String> components) {
+    for (String component : components) {
+      if (registry.listArchitectures(repositoryId, distribution, component).contains("all")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /**
    * Builds unsigned Packages variants plus a signed Release/InRelease set in memory without
    * publishing a snapshot. Used by the staging metadata view.
+   *
+   * <p>{@code records} is keyed by component and architecture; every concrete architecture index
+   * also receives the suite's {@code Architecture: all} packages, as APT clients expect.
    */
   Map<String, byte[]> render(
       AptRepositorySettings.Settings settings,
       String distribution,
-      String component,
+      List<String> components,
       List<String> architectures,
       AptSigningService.SigningMaterial key,
       Instant createdAt,
-      Map<String, List<AptRegistryDao.PackageRecord>> recordsByArchitecture) {
+      Map<String, Map<String, List<AptRegistryDao.PackageRecord>>> records) {
     Map<String, byte[]> files = new LinkedHashMap<>();
     List<AptRelease.Checksum> checksums = new ArrayList<>();
-    for (String architecture : architectures) {
-      String directory = "dists/" + distribution + "/" + component
-          + "/binary-" + architecture + "/";
-      String releaseDirectory = component + "/binary-" + architecture + "/";
-      List<AptRegistryDao.PackageRecord> records =
-          new ArrayList<>(recordsByArchitecture.getOrDefault(architecture, List.of()));
-      records.sort(PACKAGE_ORDER);
-      StringBuilder text = new StringBuilder();
-      boolean first = true;
-      for (AptRegistryDao.PackageRecord record : records) {
-        if (!first) text.append('\n');
-        text.append(packagesStanza(record).render());
-        first = false;
-      }
-      byte[] plain = text.toString().getBytes(StandardCharsets.UTF_8);
-      addIndex(files, checksums, directory, releaseDirectory, "Packages",
-          "Packages", plain);
-      for (Compression compression : Compression.values()) {
-        addIndex(files, checksums, directory, releaseDirectory, compression.filename(),
-            compression.filename(), compress(plain, compression));
+    for (String component : components) {
+      Map<String, List<AptRegistryDao.PackageRecord>> componentRecords =
+          records.getOrDefault(component, Map.of());
+      for (String architecture : architectures) {
+        String directory = "dists/" + distribution + "/" + component
+            + "/binary-" + architecture + "/";
+        String releaseDirectory = component + "/binary-" + architecture + "/";
+        List<AptRegistryDao.PackageRecord> rows =
+            mergedRows(componentRecords, architecture);
+        rows.sort(PACKAGE_ORDER);
+        StringBuilder text = new StringBuilder();
+        boolean first = true;
+        for (AptRegistryDao.PackageRecord record : rows) {
+          if (!first) text.append('\n');
+          text.append(packagesStanza(record).render());
+          first = false;
+        }
+        byte[] plain = text.toString().getBytes(StandardCharsets.UTF_8);
+        addIndex(files, checksums, directory, releaseDirectory, "Packages",
+            "Packages", plain);
+        for (Compression compression : Compression.values()) {
+          addIndex(files, checksums, directory, releaseDirectory, compression.filename(),
+              compression.filename(), compress(plain, compression));
+        }
       }
     }
     AptRelease.Builder releaseBuilder = AptRelease.builder(distribution, createdAt)
         .field("Origin", settings.origin())
         .field("Label", settings.label())
         .architectures(architectures)
-        .components(List.of(component));
+        .components(components);
     if (settings.validUntilDays() != null && settings.validUntilDays() > 0) {
       releaseBuilder.validUntil(createdAt.plus(settings.validUntilDays(), ChronoUnit.DAYS));
     }
@@ -190,6 +211,16 @@ final class AptMetadataBuilder {
     files.put("dists/" + distribution + "/InRelease", signed.inRelease());
     files.put("dists/" + distribution + "/Release.gpg", signed.detachedSignature());
     return files;
+  }
+
+  private static List<AptRegistryDao.PackageRecord> mergedRows(
+      Map<String, List<AptRegistryDao.PackageRecord>> componentRecords, String architecture) {
+    ArrayList<AptRegistryDao.PackageRecord> rows =
+        new ArrayList<>(componentRecords.getOrDefault(architecture, List.of()));
+    if (!"all".equals(architecture)) {
+      rows.addAll(componentRecords.getOrDefault("all", List.of()));
+    }
+    return rows;
   }
 
   private static void addIndex(
@@ -255,7 +286,7 @@ final class AptMetadataBuilder {
         StandardOpenOption.WRITE)) {
       PackageIndexWriter visitor = new PackageIndexWriter(writer);
       try {
-        registry.visitPackages(
+        registry.visitPackagesIndex(
             repositoryId, distribution, component, architecture, visitor);
         visitor.finish();
       } catch (UncheckedIOException error) {

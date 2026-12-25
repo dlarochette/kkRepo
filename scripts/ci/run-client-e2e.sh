@@ -3183,6 +3183,225 @@ apt_test_key_rotation() {
     'find /etc/apt/sources.list.d -type f ! -name kkrepo.list -delete; rm -f /etc/apt/sources.list; apt-get update'
 }
 
+apt_create_suite_repository() {
+  local repository="$1"
+  local payload
+  payload="$(python3 - "$repository" <<'PY'
+import json
+import sys
+
+print(json.dumps({
+    "name": sys.argv[1],
+    "recipe": "apt-hosted",
+    "online": True,
+    "blobStoreName": "default",
+    "strictContentTypeValidation": True,
+    "hosted": {"writePolicy": "ALLOW"},
+    "apt": {
+        "suites": [
+            {
+                "name": "trixie",
+                "aliases": ["stable", "testing"],
+                "components": ["main", "contrib"],
+                "architectures": ["amd64", "arm64"],
+            },
+            {
+                "name": "bookworm",
+                "aliases": ["oldstable"],
+                "components": ["main"],
+                "architectures": ["amd64", "arm64"],
+            },
+        ],
+        "flat": False,
+        "enforceDistribution": True,
+        "metadataMode": "RESIGN",
+        "validUntilDays": 30,
+        "origin": "kkRepo APT suites E2E",
+        "label": "kkRepo APT suites E2E",
+    },
+}, separators=(",", ":")))
+PY
+)"
+  run_logged_output apt-suites-create "$ARTIFACT_DIR/apt-suites-create.json" \
+    curl -m 30 --fail-with-body -sS -u "$KKREPO_AUTH" \
+    -H 'Content-Type: application/json' --data "$payload" \
+    "$KKREPO_URL/internal/repositories"
+}
+
+apt_write_suite_client_config() {
+  local directory="$1"
+  local base_url="$2"
+  local repository="$3"
+  local key_file="$4"
+  local suite="$5"
+  local component="$6"
+  local client_url auth_machine
+  client_url="$(apt_client_base_url "$base_url")"
+  auth_machine="$(python3 - "$client_url" "$repository" <<'PY'
+import sys
+from urllib.parse import urlsplit
+
+parts = urlsplit(sys.argv[1])
+print(f"{parts.scheme}://{parts.netloc}/repository/{sys.argv[2]}/")
+PY
+)"
+  mkdir -p "$directory"
+  printf 'deb [signed-by=/etc/apt/keyrings/kkrepo.asc] %s/repository/%s %s %s\n' \
+    "$client_url" "$repository" "$suite" "$component" >"$directory/kkrepo.list"
+  printf 'machine %s\nlogin %s\npassword %s\n' \
+    "$auth_machine" "$KKREPO_USER" "$KKREPO_PASSWORD" >"$directory/kkrepo.conf"
+  chmod 0600 "$directory/kkrepo.conf"
+  cp "$key_file" "$directory/kkrepo.asc"
+}
+
+apt_upload_suite_fixture() {
+  local repository="$1"
+  local file="$2"
+  local suite="$3"
+  local component="$4"
+  run_logged_output apt-suites-upload "$ARTIFACT_DIR/apt-suites-upload.json" \
+    curl -m 60 --fail-with-body -sS -u "$KKREPO_AUTH" \
+    -F "apt.asset=@$file" \
+    -F "apt.distribution=$suite" \
+    -F "apt.component=$component" \
+    "$KKREPO_URL/service/rest/v1/components?repository=$repository"
+}
+
+apt_wait_for_suite_version() {
+  local repository="$1"
+  local suite="$2"
+  local component="$3"
+  local architecture="$4"
+  local package="$5"
+  local version="$6"
+  local timeout_seconds="${APT_E2E_PUBLICATION_TIMEOUT_SECONDS:-60}"
+  local deadline=$((SECONDS + timeout_seconds))
+  local index_url="$KKREPO_URL/repository/$repository/dists/$suite/$component/binary-$architecture/Packages"
+  while (( SECONDS < deadline )); do
+    if curl -m 10 --fail-with-body -sS -u "$KKREPO_AUTH" "$index_url" 2>/dev/null \
+        | awk -v package="$package" -v version="$version" '
+            BEGIN { RS=""; FS="\n"; matched=0 }
+            {
+              found_package=0; found_version=0
+              for (field=1; field<=NF; field++) {
+                if ($field == "Package: " package) found_package=1
+                if ($field == "Version: " version) found_version=1
+              }
+              if (found_package && found_version) { matched=1; exit }
+            }
+            END { exit matched ? 0 : 1 }
+          '; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  log "APT $repository $suite/$component metadata did not expose $package=$version within ${timeout_seconds}s"
+  return 1
+}
+
+apt_assert_suite_matrix() {
+  local repository="$1"
+  local directory="$2"
+  local unknown_status
+  run_logged_output apt-suites-trixie-release "$directory/trixie-Release" \
+    curl -m 20 --fail-with-body -sS -u "$KKREPO_AUTH" \
+    "$KKREPO_URL/repository/$repository/dists/trixie/Release"
+  grep -Fxq 'Components: main contrib' "$directory/trixie-Release"
+  grep -Eq '^Architectures: .*amd64.*arm64' "$directory/trixie-Release"
+  run_logged_output apt-suites-stable-release "$directory/stable-Release" \
+    curl -m 20 --fail-with-body -sS -u "$KKREPO_AUTH" \
+    "$KKREPO_URL/repository/$repository/dists/stable/Release"
+  cmp "$directory/trixie-Release" "$directory/stable-Release"
+  run_logged_output apt-suites-trixie-inrelease "$directory/trixie-InRelease" \
+    curl -m 20 --fail-with-body -sS -u "$KKREPO_AUTH" \
+    "$KKREPO_URL/repository/$repository/dists/trixie/InRelease"
+  run_logged_output apt-suites-testing-inrelease "$directory/testing-InRelease" \
+    curl -m 20 --fail-with-body -sS -u "$KKREPO_AUTH" \
+    "$KKREPO_URL/repository/$repository/dists/testing/InRelease"
+  cmp "$directory/trixie-InRelease" "$directory/testing-InRelease"
+  run_logged_output apt-suites-trixie-index "$directory/trixie-Packages.gz" \
+    curl -m 20 --fail-with-body -sS -u "$KKREPO_AUTH" \
+    "$KKREPO_URL/repository/$repository/dists/trixie/contrib/binary-all/Packages.gz"
+  run_logged_output apt-suites-stable-index "$directory/stable-Packages.gz" \
+    curl -m 20 --fail-with-body -sS -u "$KKREPO_AUTH" \
+    "$KKREPO_URL/repository/$repository/dists/stable/contrib/binary-all/Packages.gz"
+  cmp "$directory/trixie-Packages.gz" "$directory/stable-Packages.gz"
+  run_logged_output apt-suites-bookworm-release "$directory/bookworm-Release" \
+    curl -m 20 --fail-with-body -sS -u "$KKREPO_AUTH" \
+    "$KKREPO_URL/repository/$repository/dists/bookworm/Release"
+  grep -Fxq 'Components: main' "$directory/bookworm-Release"
+  run_logged_output apt-suites-oldstable-release "$directory/oldstable-Release" \
+    curl -m 20 --fail-with-body -sS -u "$KKREPO_AUTH" \
+    "$KKREPO_URL/repository/$repository/dists/oldstable/Release"
+  cmp "$directory/bookworm-Release" "$directory/oldstable-Release"
+  run_logged_output apt-suites-empty-component "$directory/trixie-main-arm64-Packages" \
+    curl -m 20 --fail-with-body -sS -u "$KKREPO_AUTH" \
+    "$KKREPO_URL/repository/$repository/dists/trixie/main/binary-arm64/Packages"
+  test ! -s "$directory/trixie-main-arm64-Packages"
+  unknown_status="$(curl -m 20 -sS -o /dev/null -w '%{http_code}' -u "$KKREPO_AUTH" \
+    "$KKREPO_URL/repository/$repository/dists/sid/Release")"
+  test "$unknown_status" = "404"
+}
+
+apt_assert_suite_status() {
+  local repository="$1"
+  local directory="$2"
+  run_logged_output apt-suites-status "$directory/apt-suites-status.json" \
+    curl -m 20 --fail-with-body -sS -u "$KKREPO_AUTH" \
+    "$KKREPO_URL/internal/repositories/$repository/apt/status"
+  python3 - "$directory/apt-suites-status.json" <<'PY'
+import json
+import sys
+
+status = json.load(open(sys.argv[1]))
+suites = {row["distribution"]: row for row in status["suites"]}
+assert set(suites) == {"trixie", "bookworm"}, suites
+assert suites["trixie"]["aliases"] == ["stable", "testing"], suites["trixie"]
+assert suites["trixie"]["components"] == ["main", "contrib"], suites["trixie"]
+assert suites["bookworm"]["aliases"] == ["oldstable"], suites["bookworm"]
+PY
+}
+
+apt_test_suites() {
+  local directory="$1"
+  local image="$2"
+  local repository="apt-suites-$STAMP"
+  local package="kkrepo-apt-suites-$STAMP"
+  local file="$directory/${package}_1.0.0_all.deb"
+  local message="kkRepo APT suites alias"
+  local key_file="$directory/suite-key.asc"
+  local config container sha
+  apt_create_suite_repository "$repository"
+  apt_create_fixture "$file" "$package" 1.0.0 all "" "$message"
+  sha="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$file")"
+  apt_upload_suite_fixture "$repository" "$file" stable contrib
+  apt_wait_for_suite_version "$repository" trixie contrib all "$package" 1.0.0
+  apt_wait_for_suite_version "$repository" stable contrib all "$package" 1.0.0
+  apt_assert_suite_matrix "$repository" "$directory"
+  apt_assert_suite_status "$repository" "$directory"
+  run_logged_output apt-suites-key "$key_file" \
+    curl -m 20 --fail-with-body -sS -u "$KKREPO_AUTH" \
+    "$KKREPO_URL/repository/$repository/gpg.key"
+
+  config="$directory/config-canonical"
+  apt_write_suite_client_config "$config" "$KKREPO_URL" "$repository" "$key_file" trixie contrib
+  container="kkrepo-apt-suites-canonical-$STAMP"
+  apt_start_client "$container" "$image" "$config"
+  apt_prepare_client "$container"
+  apt_install_version "$container" "$package" 1.0.0 "$message" "$sha"
+  apt_stop_client "$container"
+
+  config="$directory/config-alias"
+  apt_write_suite_client_config "$config" "$KKREPO_URL" "$repository" "$key_file" stable contrib
+  printf 'deb [signed-by=/etc/apt/keyrings/kkrepo.asc] %s/repository/%s bookworm main\n' \
+    "$(apt_client_base_url "$KKREPO_URL")" "$repository" >>"$config/kkrepo.list"
+  container="kkrepo-apt-suites-alias-$STAMP"
+  apt_start_client "$container" "$image" "$config"
+  apt_prepare_client "$container"
+  apt_install_version "$container" "$package" 1.0.0 "$message" "$sha"
+  apt_stop_client "$container"
+}
+
 apt_test_secondary_replica() {
   local directory="$1"
   local image="$2"
@@ -3280,7 +3499,7 @@ apt_start_proxy_gateway() {
   local upstream_base
   upstream_base="$(apt_client_base_url "$KKREPO_URL")"
   APT_PROXY_GATEWAY_CONTAINER="kkrepo-apt-proxy-gateway-$STAMP"
-  APT_PROXY_GATEWAY_REMOTE_URL="http://host.docker.internal:$APT_PROXY_GATEWAY_PORT/repository/$APT_HOSTED_REPOSITORY/"
+  APT_PROXY_GATEWAY_REMOTE_URL="${APT_E2E_PROXY_REMOTE_URL:-http://host.docker.internal:$APT_PROXY_GATEWAY_PORT/repository/$APT_HOSTED_REPOSITORY/}"
   cat >"$config" <<EOF
 events {}
 http {
@@ -3457,6 +3676,7 @@ test_apt() {
 
   [[ -n "$final_image" ]] || { log "APT client image matrix is empty"; return 2; }
   apt_test_key_rotation "$directory" "$final_image" "$key_file"
+  apt_test_suites "$directory" "$final_image"
   apt_test_secondary_replica "$directory" "$final_image" "$final_package" 1.1.0 \
     "$final_message"
   apt_test_proxy_modes "$directory" "$final_image" "$final_package" 1.1.0 \

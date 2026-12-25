@@ -131,7 +131,9 @@ Available suites:
   repodata variants, and runs the shared cleanup gate for the hosted fixture.
   APT runs in Debian 12, Ubuntu 24.04, and Debian testing containers; it validates scoped keys,
   `auth.conf`, hosted install/upgrade/delete, key rotation, dual-replica reads, passthrough/offline
-  proxy cache, and local re-signing.
+  proxy cache, and local re-signing. A dedicated multi-suite hosted fixture installs through a
+  canonical suite and through an alias, checks empty component indexes and byte-identical alias
+  metadata, and reads an empty suite through the same client.
   Conan runs an installed Conan 2 client through create, upload, list, download, install, remote
   package-revision removal, and the shared whole-revision cleanup gate.
   Alpine runs apk-tools 2.x and 3.x clients through signed `update`, `search`, `policy`, `fetch`,
@@ -264,6 +266,30 @@ Run the real-client matrix with:
 
 ```bash
 CLIENT_E2E_TESTS=apt scripts/ci/run-client-e2e.sh
+```
+
+When the candidate runs directly on the host instead of in the compose network, the proxy leg
+cannot resolve `host.docker.internal`; set
+`APT_E2E_PROXY_REMOTE_URL=http://127.0.0.1:${APT_E2E_PROXY_GATEWAY_PORT:-18982}/repository/<repo>/`
+and use `APT_E2E_IMAGES` to restrict the matrix to locally available client images.
+
+The multi-suite extension is covered by
+`hostedSuitesAliasesAndArchitectureAllServeCanonicalMetadataOnCandidate` in the same class. It
+creates a hosted repository with two suites and their aliases, uploads a `.deb` through an alias,
+then verifies that each alias serves the canonical `Release`, `InRelease`, and `Packages.gz` bytes,
+that every configured component/architecture index exists (including empty ones), that
+`Architecture: all` packages appear in each concrete `binary-<arch>/Packages`, that an unconfigured
+suite returns 404, and that the status endpoint lists the configured suites with their aliases. It
+needs only the kkRepo endpoint and is skipped in `APT_COMPAT_REFERENCE_ONLY` mode:
+
+```bash
+APT_COMPAT_ENABLED=true \
+APT_KKREPO_COMPAT_BASE_URL=http://127.0.0.1:18090 \
+APT_KKREPO_COMPAT_USERNAME=admin \
+APT_KKREPO_COMPAT_PASSWORD=12345678 \
+mvn -pl compat-test -am \
+  -Dtest='AptRepositoryBlackBoxCompatibilityTest#hostedSuitesAliasesAndArchitectureAllServeCanonicalMetadataOnCandidate' \
+  -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
 Set `APT_KKREPO_SECONDARY_BASE_URL` to a second replica sharing the same database and blob store

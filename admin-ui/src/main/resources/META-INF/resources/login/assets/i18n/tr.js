@@ -1,6 +1,16 @@
 // kkRepo UI dictionary: English source text -> translation. Machine translated, review welcome.
 // Templates use {1}, {2}… for captured values; see PATTERNS in ../ui-i18n.js.
 window.kkrepoI18n?.registerDictionary("tr", {
+    "Suites": "Suite'ler",
+    "Suite": "Suite",
+    "Aliases": "Takma adlar",
+    "Components": "Bileşenler",
+    "Architectures": "Mimariler",
+    "Add suite": "Suite ekle",
+    "Enforce configured suites": "Yalnızca yapılandırılmış suite'lere izin ver",
+    "Each suite publishes its own signed dists/<suite> tree with every configured component and architecture. Aliases answer with the same signed metadata under extra names, like Debian's stable pointer or Ubuntu's devel suite.": "Her suite, yapılandırılmış tüm bileşen ve mimarilerle kendi imzalı dists/<suite> ağacını yayınlar. Takma adlar aynı imzalı üst veriyi ek adlarla sunar; Debian'ın stable işaretçisi veya Ubuntu'nun devel suite'i gibi.",
+    "APT hosted repositories need at least one suite.": "APT barındırılan depolar en az bir suite gerektirir.",
+    "Every APT suite row needs a suite name, or remove the empty row.": "Her APT suite satırının bir adı olmalı; boş satırı kaldırın.",
     "Enable signed login in the server configuration before creating, rotating or enabling keys.": "Anahtar oluşturmadan, döndürmeden veya etkinleştirmeden önce sunucu yapılandırmasında imzalı oturum açmayı etkinleştirin.",
     "Enable signed login in the server configuration on every replica to create, rotate or enable keys. Existing keys cannot authenticate while it is disabled.": "Anahtar oluşturmak, döndürmek veya etkinleştirmek için her replikanın sunucu yapılandırmasında imzalı oturum açmayı etkinleştirin. Devre dışıyken mevcut anahtarlar kimlik doğrulaması yapamaz.",
     "User": "Kullanıcı",

@@ -81,8 +81,10 @@ class AptStagingContentAdapterTest {
     verify(aptHosted).stagedMetadataFiles(
         eq(runtime), any(), records.capture(), eq(Set.of()));
     assertEquals("demo", records.getValue().getFirst().packageName());
-    assertEquals("stable", records.getValue().getFirst().distribution());
-    assertEquals("main", records.getValue().getFirst().component());
+    // The staging adapter leaves the target suite/component to the service, which applies the
+    // repository's default suite and component when rendering.
+    assertEquals(null, records.getValue().getFirst().distribution());
+    assertEquals(null, records.getValue().getFirst().component());
   }
 
   @Test

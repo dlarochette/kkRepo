@@ -43,6 +43,11 @@ public final class AptDeb822 {
 
   public static List<Stanza> parse(String value, int maxStanzas) {
     byte[] bytes = Objects.requireNonNull(value, "value").getBytes(StandardCharsets.UTF_8);
+    if (maxStanzas < 1) {
+      throw new IllegalArgumentException("deb822 limits must be positive");
+    }
+    // An empty Packages/Sources index is valid and is exactly what an empty component publishes.
+    if (bytes.length == 0) return List.of();
     try {
       return parse(new ByteArrayInputStream(bytes), bytes.length, maxStanzas,
           DEFAULT_MAX_FIELDS, DEFAULT_MAX_LINE_LENGTH);

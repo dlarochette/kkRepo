@@ -475,7 +475,38 @@ public final class RepositoryCommands {
       String metadataMode,
       Integer validUntilDays,
       String origin,
-      String label) {
+      String label,
+      List<AptSuiteSettings> suites) {
+
+    /** Compatibility constructor for single-suite configuration payloads. */
+    public AptSettings(
+        String distribution,
+        String component,
+        List<String> architectures,
+        Boolean flat,
+        Boolean enforceDistribution,
+        String metadataMode,
+        Integer validUntilDays,
+        String origin,
+        String label) {
+      this(distribution, component, architectures, flat, enforceDistribution, metadataMode,
+          validUntilDays, origin, label, null);
+    }
+  }
+
+  /**
+   * One Debian suite (sub-repository) served under {@code dists/<name>/}.
+   *
+   * <p>Aliases are additional path names that serve byte-identical signed metadata, matching how
+   * Debian publishes {@code dists/stable} as a pointer to the current codename and how Ubuntu
+   * publishes {@code dists/devel}. Components and architectures are the matrix the suite
+   * publishes and accepts.
+   */
+  public record AptSuiteSettings(
+      String name,
+      List<String> aliases,
+      List<String> components,
+      List<String> architectures) {
   }
 
   /** APK v2 namespace, signing, and upstream trust behavior. */

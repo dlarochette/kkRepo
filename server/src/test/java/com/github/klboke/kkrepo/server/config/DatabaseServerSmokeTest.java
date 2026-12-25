@@ -74,7 +74,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /** Full runtime smoke matrix for fresh migration, repeat startup, health, and cross-node sessions. */
 class DatabaseServerSmokeTest {
-  private static final MySQLContainer MYSQL = new MySQLContainer("mysql:8.0")
+  private static final MySQLContainer MYSQL = new MySQLContainer("mysql:8.0-debian")
       .withDatabaseName("kkrepo")
       .withUsername("kkrepo")
       .withPassword("kkrepo")

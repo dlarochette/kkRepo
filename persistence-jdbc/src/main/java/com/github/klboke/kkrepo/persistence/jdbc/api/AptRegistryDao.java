@@ -41,6 +41,30 @@ public interface AptRegistryDao {
     }
   }
 
+  /**
+   * Visits one binary index the way APT clients fetch it: a concrete architecture index also
+   * contains every {@code Architecture: all} package, matching Debian and Ubuntu archives that
+   * publish arch:all binaries inside each {@code binary-<arch>/Packages} file.
+   */
+  default void visitPackagesIndex(
+      long repositoryId,
+      String distribution,
+      String component,
+      String architecture,
+      Consumer<PackageRecord> visitor) {
+    if (visitor == null) return;
+    List<PackageRecord> rows = new java.util.ArrayList<>(
+        listPackages(repositoryId, distribution, component, architecture));
+    if (!"all".equals(architecture)) {
+      rows.addAll(listPackages(repositoryId, distribution, component, "all"));
+      rows.sort(java.util.Comparator
+          .comparing(PackageRecord::packageName)
+          .thenComparing(PackageRecord::id,
+              java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder())));
+    }
+    rows.forEach(visitor);
+  }
+
   List<PackageRecord> listPackages(long repositoryId, String distribution);
 
   List<String> listDistributions(long repositoryId);

@@ -26,6 +26,16 @@
   const originalTitle = document.title;
 
   const zh = {
+    "Suites": "套件",
+    "Suite": "套件",
+    "Aliases": "别名",
+    "Components": "组件",
+    "Architectures": "架构",
+    "Add suite": "添加套件",
+    "Enforce configured suites": "仅允许已配置的套件",
+    "Each suite publishes its own signed dists/<suite> tree with every configured component and architecture. Aliases answer with the same signed metadata under extra names, like Debian's stable pointer or Ubuntu's devel suite.": "每个套件都会发布自己独立的签名 dists/<suite> 目录，覆盖全部已配置的组件和架构。别名会用额外名称返回完全相同的签名元数据，对应 Debian 的 stable 指针或 Ubuntu 的 devel 套件。",
+    "APT hosted repositories need at least one suite.": "APT 托管仓库至少需要一个套件。",
+    "Every APT suite row needs a suite name, or remove the empty row.": "每个 APT 套件行都需要名称，或删除空行。",
     "Enable signed login in the server configuration before creating, rotating or enabling keys.": "请先在服务器配置中启用签名登录，再创建、轮换或启用密钥。",
     "Enable signed login in the server configuration on every replica to create, rotate or enable keys. Existing keys cannot authenticate while it is disabled.": "请先在所有副本的服务器配置中启用签名登录，再创建、轮换或启用密钥。未启用时，现有密钥也无法用于认证。",
     "User": "用户",

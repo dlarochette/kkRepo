@@ -1,6 +1,16 @@
 // kkRepo UI dictionary: English source text -> translation. Machine translated, review welcome.
 // Templates use {1}, {2}… for captured values; see PATTERNS in ../ui-i18n.js.
 window.kkrepoI18n?.registerDictionary("ja", {
+    "Suites": "スイート",
+    "Suite": "スイート",
+    "Aliases": "エイリアス",
+    "Components": "コンポーネント",
+    "Architectures": "アーキテクチャ",
+    "Add suite": "スイートを追加",
+    "Enforce configured suites": "設定済みスイートのみ許可",
+    "Each suite publishes its own signed dists/<suite> tree with every configured component and architecture. Aliases answer with the same signed metadata under extra names, like Debian's stable pointer or Ubuntu's devel suite.": "各スイートは、設定されたすべてのコンポーネントとアーキテクチャを含む署名済みの dists/<suite> ツリーを公開します。エイリアスは Debian の stable ポインタや Ubuntu の devel スイートのように、同じ署名済みメタデータを別名で返します。",
+    "APT hosted repositories need at least one suite.": "APT ホストリポジトリには少なくとも 1 つのスイートが必要です。",
+    "Every APT suite row needs a suite name, or remove the empty row.": "各 APT スイート行には名前が必要です。空の行は削除してください。",
     "Enable signed login in the server configuration before creating, rotating or enabling keys.": "キーを作成、ローテーション、または有効化する前に、サーバー設定で署名付きログインを有効にしてください。",
     "Enable signed login in the server configuration on every replica to create, rotate or enable keys. Existing keys cannot authenticate while it is disabled.": "キーを作成、ローテーション、または有効化するには、すべてのレプリカのサーバー設定で署名付きログインを有効にしてください。無効な間は、既存のキーで認証できません。",
     "User": "ユーザー",

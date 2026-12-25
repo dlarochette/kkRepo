@@ -51,7 +51,7 @@ This starts:
 
 | Service | Image | Local address | Description |
 | --- | --- | --- | --- |
-| MySQL | `mysql:8.0` | `127.0.0.1:13306` | Creates the `kkrepo` database and `kkrepo` user automatically |
+| MySQL | `mysql:8.0-debian` | `127.0.0.1:13306` | Creates the `kkrepo` database and `kkrepo` user automatically |
 | PostgreSQL | `postgres:16` (default development image; runtime minimum is 12) | `127.0.0.1:15432` | Optional `postgresql` profile; creates the same database and user |
 | RustFS | `rustfs/rustfs:1.0.0` | S3 API: `http://127.0.0.1:9000`; Console: `http://127.0.0.1:9001` | S3-compatible object storage for validating OSS/S3 blob store behavior |
 

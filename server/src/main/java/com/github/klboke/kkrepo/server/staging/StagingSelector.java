@@ -1,6 +1,9 @@
 package com.github.klboke.kkrepo.server.staging;
 
 import jakarta.servlet.http.HttpServletRequest;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -34,7 +37,7 @@ public final class StagingSelector {
       return null;
     }
     String header = text(request.getHeader(StagingService.HEADER));
-    String query = text(request.getParameter(QUERY_PARAMETER));
+    String query = queryText(request);
     if (header != null && query != null && !header.equals(query)) {
       throw new ResponseStatusException(
           HttpStatus.BAD_REQUEST, "Conflicting staging session selectors");
@@ -46,6 +49,51 @@ public final class StagingSelector {
           HttpStatus.FORBIDDEN, "Staging session does not match the presented credential");
     }
     return explicit != null ? explicit : bound;
+  }
+
+  /**
+   * Nexus-style APT uploads send {@code Content-Type: multipart/form-data} without a boundary
+   * around the raw {@code .deb}; the protocol handler reads the body itself. Calling {@code
+   * getParameter} on such a request makes Tomcat parse the body as multipart and reject it, so the
+   * selector is read from the raw query string instead.
+   */
+  private static String queryText(HttpServletRequest request) {
+    if (opaqueMultipart(request)) {
+      return queryStringValue(request.getQueryString(), QUERY_PARAMETER);
+    }
+    return text(request.getParameter(QUERY_PARAMETER));
+  }
+
+  private static boolean opaqueMultipart(HttpServletRequest request) {
+    String contentType = request.getContentType();
+    if (contentType == null) {
+      return false;
+    }
+    String normalized = contentType.toLowerCase(Locale.ROOT);
+    return normalized.startsWith("multipart/") && !normalized.contains("boundary=");
+  }
+
+  private static String queryStringValue(String queryString, String name) {
+    if (queryString == null || queryString.isEmpty()) {
+      return null;
+    }
+    for (String pair : queryString.split("&")) {
+      int separator = pair.indexOf('=');
+      String rawName = separator < 0 ? pair : pair.substring(0, separator);
+      if (!name.equals(decode(rawName))) {
+        continue;
+      }
+      return text(separator < 0 ? "" : decode(pair.substring(separator + 1)));
+    }
+    return null;
+  }
+
+  private static String decode(String value) {
+    try {
+      return URLDecoder.decode(value, StandardCharsets.UTF_8);
+    } catch (IllegalArgumentException invalid) {
+      return value;
+    }
   }
 
   private static String boundSession(HttpServletRequest request) {

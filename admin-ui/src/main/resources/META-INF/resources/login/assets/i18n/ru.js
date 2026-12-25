@@ -1,6 +1,16 @@
 // kkRepo UI dictionary: English source text -> translation. Machine translated, review welcome.
 // Templates use {1}, {2}… for captured values; see PATTERNS in ../ui-i18n.js.
 window.kkrepoI18n?.registerDictionary("ru", {
+    "Suites": "Наборы",
+    "Suite": "Набор",
+    "Aliases": "Псевдонимы",
+    "Components": "Компоненты",
+    "Architectures": "Архитектуры",
+    "Add suite": "Добавить набор",
+    "Enforce configured suites": "Разрешать только настроенные наборы",
+    "Each suite publishes its own signed dists/<suite> tree with every configured component and architecture. Aliases answer with the same signed metadata under extra names, like Debian's stable pointer or Ubuntu's devel suite.": "Каждый набор публикует собственное подписанное дерево dists/<suite> со всеми настроенными компонентами и архитектурами. Псевдонимы отдают те же подписанные метаданные под дополнительными именами, как указатель stable в Debian или набор devel в Ubuntu.",
+    "APT hosted repositories need at least one suite.": "Хостинговому APT-репозиторию нужен хотя бы один набор.",
+    "Every APT suite row needs a suite name, or remove the empty row.": "Каждой строке набора APT нужно имя; удалите пустую строку.",
     "Enable signed login in the server configuration before creating, rotating or enabling keys.": "Перед созданием, ротацией или включением ключей включите вход с подписью в конфигурации сервера.",
     "Enable signed login in the server configuration on every replica to create, rotate or enable keys. Existing keys cannot authenticate while it is disabled.": "Чтобы создавать, ротировать или включать ключи, включите вход с подписью в конфигурации сервера на каждой реплике. Пока он отключен, существующие ключи не могут использоваться для аутентификации.",
     "User": "Пользователь",

@@ -40,6 +40,7 @@ import com.github.klboke.kkrepo.server.proxy.ProxiedHttpClientFactory;
 import com.github.klboke.kkrepo.server.repositories.RepositoryCommands.CargoSettings;
 import com.github.klboke.kkrepo.server.repositories.RepositoryCommands.AlpineSettings;
 import com.github.klboke.kkrepo.server.repositories.RepositoryCommands.AptSettings;
+import com.github.klboke.kkrepo.server.repositories.RepositoryCommands.AptSuiteSettings;
 import com.github.klboke.kkrepo.server.repositories.RepositoryCommands.CreateCommand;
 import com.github.klboke.kkrepo.server.repositories.RepositoryCommands.DockerSettings;
 import com.github.klboke.kkrepo.server.repositories.RepositoryCommands.HostedSettings;
@@ -853,6 +854,55 @@ class RepositoryServiceTest {
     assertInvalidApt(RepositoryType.HOSTED,
         new AptSettings("stable", "main", List.of("amd64"), false, true, "RESIGN", 1,
             "o", "x".repeat(129)));
+  }
+
+  @Test
+  void aptSuitesPublishAliasesComponentsAndPerSuiteArchitectures() {
+    StubRepositoryDao repositories = new StubRepositoryDao(repository(1L));
+    RepositoryService service = service(repositories);
+    AptRegistryDao registry = mock(AptRegistryDao.class);
+    service.setAptRegistry(registry);
+    RepositoryView created = service.create(new CreateCommand(
+        "apt-suites", "apt-hosted", true, "default", true, new HostedSettings("ALLOW", null, null),
+        null, null, null, null, null, new AptSettings(
+            null, null, null, null, null, null, null, null, null,
+            List.of(
+                new AptSuiteSettings("trixie", List.of("stable"), List.of("main", "contrib"),
+                    List.of("amd64", " ARM64 ")),
+                new AptSuiteSettings("bookworm", List.of("oldstable"), List.of("main"),
+                    List.of("amd64"))))));
+
+    assertEquals("trixie", created.apt().distribution());
+    assertEquals("main", created.apt().component());
+    assertEquals(2, created.apt().suites().size());
+    assertEquals(List.of("stable"), created.apt().suites().get(0).aliases());
+    assertEquals(List.of("main", "contrib"), created.apt().suites().get(0).components());
+    assertEquals(List.of("amd64", "arm64"), created.apt().suites().get(0).architectures());
+    verify(registry).ensureSuite(
+        org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.eq("trixie"),
+        org.mockito.ArgumentMatchers.any());
+    verify(registry).ensureSuite(
+        org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.eq("bookworm"),
+        org.mockito.ArgumentMatchers.any());
+
+    assertInvalidApt(RepositoryType.HOSTED, new AptSettings(
+        null, null, null, null, null, null, null, null, null,
+        List.of(
+            new AptSuiteSettings("trixie", List.of("stable"), List.of("main"), List.of("amd64")),
+            new AptSuiteSettings("bookworm", List.of("stable"), List.of("main"),
+                List.of("amd64")))));
+    assertInvalidApt(RepositoryType.HOSTED, new AptSettings(
+        null, null, null, null, null, null, null, null, null,
+        List.of(new AptSuiteSettings("stable", List.of("stable"), List.of("main"),
+            List.of("amd64")))));
+    assertInvalidApt(RepositoryType.HOSTED, new AptSettings(
+        null, null, null, null, null, null, null, null, null,
+        List.of(new AptSuiteSettings("bad/name", List.of(), List.of("main"),
+            List.of("amd64")))));
+    assertInvalidApt(RepositoryType.HOSTED, new AptSettings(
+        "stable", "main", List.of("amd64"), true, true, "RESIGN", 1, "o", "l",
+        List.of(new AptSuiteSettings("stable", List.of(), List.of("main"),
+            List.of("amd64")))));
   }
 
   @Test

@@ -85,6 +85,17 @@ final class AptRepositorySettings {
       }
     }
     if (architectures.isEmpty()) architectures.add("amd64");
+    List<String> defaults = List.copyOf(new LinkedHashSet<>(architectures));
+    List<Suite> suites = suites(map.get("suites"), component, defaults);
+    if (suites.isEmpty() && !distribution.isBlank()) {
+      suites = List.of(new Suite(distribution, List.of(), List.of(component), defaults));
+    }
+    if (!suites.isEmpty()) {
+      Suite first = suites.get(0);
+      distribution = first.name();
+      component = first.components().get(0);
+      architectures = new ArrayList<>(first.architectures());
+    }
     boolean flat = bool(map.get("flat"), false);
     boolean enforce = bool(map.get("enforceDistribution"), hosted);
     String mode = text(map.get("metadataMode"), hosted ? "RESIGN" : "PASSTHROUGH")
@@ -93,13 +104,52 @@ final class AptRepositorySettings {
     return new Settings(
         distribution,
         component,
-        List.copyOf(new LinkedHashSet<>(architectures)),
+        List.copyOf(architectures),
         flat,
         enforce,
         "RESIGN".equals(mode),
         validUntilDays,
         text(map.get("origin"), "kkRepo").trim(),
-        text(map.get("label"), "kkRepo").trim());
+        text(map.get("label"), "kkRepo").trim(),
+        suites);
+  }
+
+  private static List<Suite> suites(Object raw, String defaultComponent, List<String> defaults) {
+    if (!(raw instanceof Iterable<?> values)) return List.of();
+    ArrayList<Suite> suites = new ArrayList<>();
+    for (Object value : values) {
+      if (!(value instanceof Map<?, ?> entry)) continue;
+      String name = text(entry.get("name"), "").trim();
+      if (name.isEmpty()) continue;
+      ArrayList<String> aliases = strings(entry.get("aliases"));
+      ArrayList<String> components = strings(entry.get("components"));
+      ArrayList<String> architectures = new ArrayList<>();
+      if (entry.get("architectures") instanceof Iterable<?> archs) {
+        for (Object architecture : archs) {
+          if (architecture != null && !architecture.toString().isBlank()) {
+            architectures.add(architecture.toString().trim().toLowerCase(Locale.ROOT));
+          }
+        }
+      }
+      if (components.isEmpty()) components.add(defaultComponent);
+      if (architectures.isEmpty()) architectures.addAll(defaults);
+      suites.add(new Suite(
+          name,
+          List.copyOf(new LinkedHashSet<>(aliases)),
+          List.copyOf(new LinkedHashSet<>(components)),
+          List.copyOf(new LinkedHashSet<>(architectures))));
+    }
+    return List.copyOf(suites);
+  }
+
+  private static ArrayList<String> strings(Object raw) {
+    ArrayList<String> result = new ArrayList<>();
+    if (raw instanceof Iterable<?> values) {
+      for (Object value : values) {
+        if (value != null && !value.toString().isBlank()) result.add(value.toString().trim());
+      }
+    }
+    return result;
   }
 
   private record CachedSettings(long configurationVersion, Settings settings) { }
@@ -125,6 +175,37 @@ final class AptRepositorySettings {
     }
   }
 
+  /**
+   * One Debian suite and the path names it is served under.
+   *
+   * <p>Aliases are additional {@code dists/<name>/} roots that answer with the same signed
+   * snapshot, mirroring Debian's {@code stable -> <codename>} pointers and Ubuntu's
+   * {@code devel} suite.
+   */
+  record Suite(
+      String name,
+      List<String> aliases,
+      List<String> components,
+      List<String> architectures) {
+
+    Suite {
+      name = name == null ? "" : name.trim();
+      aliases = aliases == null ? List.of() : List.copyOf(new LinkedHashSet<>(aliases));
+      components = components == null || components.isEmpty()
+          ? List.of("main") : List.copyOf(new LinkedHashSet<>(components));
+      architectures = architectures == null || architectures.isEmpty()
+          ? List.of("amd64") : List.copyOf(new LinkedHashSet<>(architectures));
+    }
+
+    boolean matches(String candidate) {
+      return candidate != null && (name.equals(candidate) || aliases.contains(candidate));
+    }
+
+    String canonicalFor(String candidate) {
+      return matches(candidate) ? name : candidate;
+    }
+  }
+
   record Settings(
       String distribution,
       String component,
@@ -134,5 +215,53 @@ final class AptRepositorySettings {
       boolean resign,
       Integer validUntilDays,
       String origin,
-      String label) { }
+      String label,
+      List<Suite> suites) {
+
+    /** Compatibility constructor for focused tests and single-suite callers. */
+    Settings(
+        String distribution,
+        String component,
+        List<String> architectures,
+        boolean flat,
+        boolean enforceDistribution,
+        boolean resign,
+        Integer validUntilDays,
+        String origin,
+        String label) {
+      this(
+          distribution,
+          component,
+          architectures,
+          flat,
+          enforceDistribution,
+          resign,
+          validUntilDays,
+          origin,
+          label,
+          distribution == null || distribution.isBlank()
+              ? List.of()
+              : List.of(new Suite(distribution, List.of(), List.of(component), architectures)));
+    }
+
+    /** Returns the configured suite that answers to {@code name} or one of its aliases. */
+    Suite suite(String name) {
+      if (name == null) return null;
+      for (Suite suite : suites) {
+        if (suite.matches(name)) return suite;
+      }
+      return null;
+    }
+
+    /** Canonical suite name; aliases resolve to their suite and unknown names are unchanged. */
+    String canonicalDistribution(String name) {
+      Suite suite = suite(name);
+      return suite == null ? name : suite.name();
+    }
+
+    /** Whether a path distribution may be served; an empty suite list allows passthrough. */
+    boolean allowsDistribution(String name) {
+      return suites.isEmpty() || suite(name) != null;
+    }
+  }
 }

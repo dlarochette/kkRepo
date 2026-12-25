@@ -489,18 +489,29 @@
             </fieldset>
             <fieldset class="form-grid" id="repository-apt-fields" hidden>
               <legend>APT / Debian settings</legend>
-              <label>
-                <span>Distribution</span>
-                <input id="repository-apt-distribution" type="text" value="stable" placeholder="stable">
-              </label>
-              <label>
-                <span>Default component <span class="required-mark">*</span></span>
-                <input id="repository-apt-component" type="text" value="main" placeholder="main">
-              </label>
-              <label>
-                <span>Architectures <span class="required-mark">*</span></span>
-                <input id="repository-apt-architectures" type="text" value="amd64" placeholder="amd64, arm64">
-              </label>
+              <div class="full-width" id="repository-apt-suite-editor">
+                <span class="field-label"><span>Suites <span class="required-mark">*</span></span></span>
+                <p class="form-note">
+                  Each suite publishes its own signed dists/&lt;suite&gt; tree with every configured
+                  component and architecture. Aliases answer with the same signed metadata under extra
+                  names, like Debian's stable pointer or Ubuntu's devel suite.
+                </p>
+                <table class="nx-table compact" id="repository-apt-suites">
+                  <thead>
+                    <tr>
+                      <th>Suite</th>
+                      <th>Aliases</th>
+                      <th>Components</th>
+                      <th>Architectures</th>
+                      <th class="actions-column">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+                <div class="form-actions">
+                  <button class="create-button secondary" id="repository-apt-add-suite" type="button">Add suite</button>
+                </div>
+              </div>
               <label>
                 <span>Metadata mode</span>
                 <select id="repository-apt-metadata-mode">
@@ -526,7 +537,7 @@
               </label>
               <label class="checkbox-field" id="repository-apt-enforce-field">
                 <input id="repository-apt-enforce-distribution" type="checkbox">
-                <span>Enforce configured distribution</span>
+                <span>Enforce configured suites</span>
               </label>
               <p class="form-note full-width" id="repository-apt-mode-note">
                 Hosted repositories always publish atomically signed Release/InRelease metadata.

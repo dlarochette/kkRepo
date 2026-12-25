@@ -7,9 +7,11 @@ kkrepo 通过 `apt-hosted` 和 `apt-proxy` 提供 Debian 二进制包仓库，�
 https://nexus.example.com/repository/<repo>/
 ```
 
-Hosted 用于发布私有 `.deb`，Proxy 用于代理 Debian/Ubuntu 上游 archive。当前边界不包含 APT
-group、hosted source package、flat hosted、生成式 Contents/Translation index、PDiff 和 `.udeb`
-index。英文版见 [APT / Debian Repository Guide](../../en/repository-guides/apt-debian.md)。
+Hosted 用于发布私有 `.deb`，Proxy 用于代理 Debian/Ubuntu 上游 archive。每个仓库可以承载多个
+suite（Debian 对 distribution 的称呼，例如 `bookworm`、`noble-updates`、`xia`），每个 suite 有
+自己的 component、architecture 和可选 alias。当前边界不包含 APT group、hosted source package、
+flat hosted、生成式 Contents/Translation index、PDiff 和 `.udeb` index。英文版见
+[APT / Debian Repository Guide](../../en/repository-guides/apt-debian.md)。
 
 ## 创建和配置仓库
 
@@ -17,17 +19,62 @@ index。英文版见 [APT / Debian Repository Guide](../../en/repository-guides/
 
 | 配置 | Hosted | Proxy |
 | --- | --- | --- |
-| Distribution | 必填，默认 `stable` | Passthrough 多 distribution 场景可不填 |
-| Component | 默认 `main` | 本地重签名 metadata 使用的 component |
-| Architectures | 默认 `amd64`；接受 `all` package | 重签名时生成投影的 architecture |
-| Enforce distribution | 默认开启 | 拒绝配置 distribution 之外的请求 |
+| Suites | 必填；一个或多个 `dists/<suite>` 树 | Passthrough 多 distribution 场景可不填 |
+| Suite 名称 | 作为 `dists/<name>/` 发布；新建仓库默认 `stable` | 本地重签名 metadata 使用的 canonical suite |
+| Aliases | 额外的 `dists/<alias>/` 路径，返回同一份签名字节 | 开启强制匹配时额外接受的名称 |
+| Components | 默认 `main`；每个 component 都生成全部 architecture 的 index | 重签名时生成投影的 component |
+| Architectures | 默认 `amd64`；任何 suite 都接受 `all` package | 重签名时生成投影的 architecture |
+| Enforce configured suites | Hosted 默认开启 | 拒绝配置的 suite 和 alias 之外的请求 |
 | Flat | 不支持 | 仅 `PASSTHROUGH` 支持 |
 | Metadata mode | 固定为 `RESIGN` | 默认 `PASSTHROUGH`，也可选 `RESIGN` |
 | Valid Until days | 可选，范围 `0`-`3650` | 只作用于本地重签名的 Release metadata |
 | Origin / Label | 默认 `kkRepo` | 只作用于本地重签名的 Release metadata |
 
-Distribution、component 和 architecture 都按安全 path segment 校验。Hosted 上传包的 control
-archive architecture 既不是 `all`、也不在已配置列表中时，请求会被拒绝。
+Suite 名称、alias、component 和 architecture 都按安全 path segment 校验，名称与 alias 在同一个
+仓库内只能使用一次。Hosted 上传包的 control archive architecture 既不是 `all`、也不在该 suite
+的已配置列表中时，请求会被拒绝。
+
+## Suites、Aliases、Components 与 Architectures
+
+一个 APT 仓库按 suite 发布各自的 `dists/` 树。对每个 suite，kkrepo 会为全部已配置的 component
+和 architecture 生成 `Packages`（以及 `gz`、`bz2`、`xz` 和 by-hash 变体）index，因此下面这样的
+客户端配置在 `contrib` 还没有任何包时也能工作：
+
+```text
+deb https://nexus.example.com/repository/apt-hosted trixie main contrib
+```
+
+签名后的 `Release` 会列出该 suite 完整的 component 与 architecture 组合。
+
+Alias 是额外命名路径，返回完全相同的已发布 snapshot，这正是官方 archive 表达发行指针的方式：
+
+- Debian 用 `dists/stable`、`dists/testing`、`dists/oldstable` 指向当前 codename，`Release` 和
+  `InRelease` 字节完全一致。
+- Ubuntu 用 `dists/devel` 指向开发版，同时把 `noble`、`noble-updates`、`noble-security`、
+  `noble-proposed`、`noble-backports` 作为独立 suite。
+- Linux Mint 每个发行 codename 一个 suite（`wilma`、`xia`、`zara`），组件为 `main`、`upstream`、
+  `import`、`backport`、`romeo`、`universe`、`multiverse`。
+
+对应这些形态的配置示例如下：
+
+| 仓库 | Suite | Aliases | Components | Architectures |
+| --- | --- | --- | --- | --- |
+| Debian 镜像 | `trixie` | `stable`、`testing` | `main`、`contrib`、`non-free`、`non-free-firmware` | `amd64`、`arm64` |
+| Debian stable 镜像 | `bookworm` | `oldstable` | `main` | `amd64` |
+| Ubuntu 镜像 | `noble` | | `main`、`restricted`、`universe`、`multiverse` | `amd64`、`arm64` |
+| Ubuntu updates | `noble-updates` | | `main`、`restricted`、`universe`、`multiverse` | `amd64`、`arm64` |
+| Linux Mint | `zara` | | `main`、`upstream`、`import`、`backport`、`romeo`、`universe`、`multiverse` | `amd64`、`i386` |
+
+通过 alias 上传的包会记录在 canonical suite 下，alias 永远不会拥有独立的 package record。要移动
+指针（例如把 `stable` 从 `bookworm` 切到 `trixie`），只需修改 suite 配置：canonical suite 会重建
+snapshot，所有 alias 立刻返回新的字节。
+
+`Release` 的 `Suite:` 和 `Codename:` 都写入 canonical suite 名称。Debian 官方 archive 在
+codename 目录中仍保留 `Suite: stable` 这类滚动标签；kkrepo 选择 codename，以便 alias 切换后
+`apt-get -t <codename>` 固定仍然有效。
+
+`Architecture: all` 的包会被所有 suite 接受，并出现在每个具体的 `binary-<arch>/Packages` index
+中，与 Ubuntu/Debian archive 一致。存在此类包时也会额外发布 `binary-all/Packages`。
 
 ## 签名密钥
 
@@ -74,6 +121,21 @@ rm -f /tmp/kkrepo-apt.asc
 deb [signed-by=/etc/apt/keyrings/kkrepo.asc] https://nexus.example.com/repository/apt-hosted stable main
 ```
 
+有多个 suite 时，按上游发行版的习惯逐行列出。Debian 风格镜像使用 codename，滚动名称交给 alias：
+
+```text
+deb [signed-by=/etc/apt/keyrings/kkrepo.asc] https://nexus.example.com/repository/debian trixie main contrib
+deb [signed-by=/etc/apt/keyrings/kkrepo.asc] https://nexus.example.com/repository/debian stable main
+```
+
+Ubuntu 镜像按 pocket 和 component 逐行配置：
+
+```text
+deb [signed-by=/etc/apt/keyrings/kkrepo.asc] https://nexus.example.com/repository/ubuntu noble main restricted universe multiverse
+deb [signed-by=/etc/apt/keyrings/kkrepo.asc] https://nexus.example.com/repository/ubuntu noble-updates main restricted universe multiverse
+deb [signed-by=/etc/apt/keyrings/kkrepo.asc] https://nexus.example.com/repository/ubuntu noble-security main restricted universe multiverse
+```
+
 私有仓库不要把凭据放进 URL。创建 `/etc/apt/auth.conf.d/kkrepo.conf`：
 
 ```text
@@ -93,7 +155,8 @@ Key endpoint 同样遵循仓库 READ/anonymous 策略。完全私有的仓库应
 
 ## 发布二进制包
 
-通过 Nexus 兼容的仓库根 endpoint 上传：
+通过 Nexus 兼容的仓库根 endpoint 上传。仓库根上传会落到仓库的第一个 suite 和它的第一个
+component：
 
 ```bash
 curl --fail --show-error -u "alice:$KKREPO_PASSWORD" \
@@ -102,15 +165,19 @@ curl --fail --show-error -u "alice:$KKREPO_PASSWORD" \
   https://nexus.example.com/repository/apt-hosted/
 ```
 
-Components API 和管理 UI 使用唯一的 `apt.asset` 字段：
+Components API 和管理 UI 使用 `apt.asset` 字段，以及可选的 `apt.distribution`（suite 名称或
+alias）和 `apt.component` 选择器：
 
 ```bash
 curl -u "alice:$KKREPO_PASSWORD" \
   -F apt.asset=@demo-package_1.0.0-1_amd64.deb \
+  -F apt.distribution=stable \
+  -F apt.component=contrib \
   'https://nexus.example.com/service/rest/v1/components?repository=apt-hosted'
 ```
 
-所有入口复用同一个 importer。成功响应前，kkrepo 已解析 Debian control archive，确认
+只接受已配置的 suite、alias 和 component；通过 alias 上传会记录为 canonical suite。所有入口复用
+同一个 importer。成功响应前，kkrepo 已解析 Debian control archive，确认
 package/version/architecture identity，校验 archive 安全上限和 checksum，推导 canonical
 `pool/` path，并持久化 blob、asset、component 和 APT package record。Hosted 写入是否合法不依赖
 后续 metadata 投影决定。
@@ -130,10 +197,12 @@ curl -u "admin:$KKREPO_PASSWORD" \
 ```
 
 每个 suite 的 `desiredRevision == publishedRevision` 且 `lastError` 为空，表示发布已追平。
-`lastPublishedAt` 记录最近一次成功切换。构建失败时旧 snapshot 继续在线，pending revision 会从
-持久化状态重试。
+`lastPublishedAt` 记录最近一次成功切换。响应还会列出每个 suite 的 alias、component 和
+architecture，包括尚未发布过的已配置 suite。构建失败时旧 snapshot 继续在线，pending revision
+会从持久化状态重试。
 
-显式重建也使用同一套同步 pipeline：
+显式重建也使用同一套同步 pipeline。空 body 会重建全部已配置和已观察到的 suite；传入 suite 名称
+或 alias 则只重建一个：
 
 ```bash
 curl -u "admin:$KKREPO_PASSWORD" \
@@ -153,8 +222,9 @@ curl -u "admin:$KKREPO_PASSWORD" \
 | `RESIGN` | 构建由仓库 key 签名的新本地 archive；客户端信任 kkrepo key。 | 先校验 Release 中 index 的 size/SHA-256，再下载并校验全部已声明 binary package，最后原子发布本地 metadata。 |
 
 因此 proxy projection 不是 hosted 写入延迟校验机制，而是对上游 archive 的有界目录/cache 投影。
-Re-sign projection 不完整、超过 10,000 个 package 或 20 GiB、或出现 checksum 不一致时会失败关闭并
-保留旧 snapshot。Flat proxy 只支持 passthrough。
+Re-sign 会覆盖所请求 suite 的全部已配置 component 和 architecture，跳过上游 `Release` 未发布的
+component/architecture 组合，并在完全没有可用 index 时失败关闭；投影不完整、超过 10,000 个
+package 或 20 GiB、或出现 checksum 不一致时同样保留旧 snapshot。Flat proxy 只支持 passthrough。
 
 ## 多副本发布与保留
 
@@ -224,7 +294,8 @@ revision；目录过期时使用受支持的 rebuild 操作，不要手改 APT �
 | --- | --- |
 | `NO_PUBKEY` 或签名无效 | 刷新 scoped `/gpg.key` keyring，检查 `signed-by`，并确认轮换后的预期 fingerprint |
 | 上传成功但 `apt-get update` 看不到版本 | 检查 desired/published revision 和 `lastError`；等待 debounce 或执行有权限的 rebuild |
-| 上传返回 `400` | 检查 `.deb` control identity、canonical filename/path、仓库 distribution/component/architectures 和 archive 安全上限 |
+| 上传返回 `400` | 检查 `.deb` control identity、canonical filename/path、请求的 suite（或 alias）、其 component、其 architecture 和 archive 安全上限 |
+| `apt-get update` 对 `dists/<name>` 返回 `404` | 确认 `<name>` 是已配置的 suite 或 alias；多 distribution passthrough 场景可关闭强制匹配 |
 | `apt-get update` 返回 `401` | 检查 path-scoped `auth.conf`、文件模式 `0600`、仓库 READ 权限与 token/password |
 | Proxy metadata 可读但 Browse/Search 为空 | Passthrough 的 checksum-verified projection 是 best effort；检查 observed Release 与 index checksum |
 | Re-sign proxy 一直保留旧 snapshot | 检查上游 Release/index/package checksum 以及 10,000-package/20-GiB 投影限制 |

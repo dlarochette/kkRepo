@@ -231,24 +231,30 @@ class ComponentUploadServiceTest {
     String path = "pool/main/d/demo/demo_1.0_amd64.deb";
     when(apt.publish(
         any(RepositoryRuntime.class), eq("demo_1.0_amd64.deb"), any(InputStream.class),
-        isNull(), isNull(), eq("alice"), eq("127.0.0.1")))
+        eq("stable"), eq("contrib"), eq("alice"), eq("127.0.0.1")))
         .thenReturn(new AptService.PublishedPackage(
             path, "demo", "1.0", "amd64", "a".repeat(64), 5));
 
     UploadDefinition definition = service.definition("apt");
     assertFalse(definition.multipleUpload());
-    assertTrue(definition.componentFields().isEmpty());
+    assertEquals(List.of("distribution", "component"),
+        definition.componentFields().stream().map(UploadFieldDefinition::name).toList());
+    assertTrue(definition.componentFields().stream().allMatch(UploadFieldDefinition::optional));
     assertEquals(List.of("asset"),
         definition.assetFields().stream().map(UploadFieldDefinition::name).toList());
 
     ComponentUploadService.UploadResult result = service.upload(
-        "apt-hosted", Map.of(), files("apt.asset", "demo_1.0_amd64.deb"),
+        "apt-hosted",
+        Map.of(
+            "apt.distribution", new String[] {"stable"},
+            "apt.component", new String[] {"contrib"}),
+        files("apt.asset", "demo_1.0_amd64.deb"),
         "alice", "127.0.0.1");
 
     assertEquals(List.of(path), result.paths());
     verify(apt).publish(
         any(RepositoryRuntime.class), eq("demo_1.0_amd64.deb"), any(InputStream.class),
-        isNull(), isNull(), eq("alice"), eq("127.0.0.1"));
+        eq("stable"), eq("contrib"), eq("alice"), eq("127.0.0.1"));
   }
 
   @Test

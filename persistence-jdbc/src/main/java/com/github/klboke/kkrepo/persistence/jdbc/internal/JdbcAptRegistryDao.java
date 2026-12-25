@@ -165,6 +165,38 @@ public class JdbcAptRegistryDao implements AptRegistryDao {
   }
 
   @Override
+  @Transactional(readOnly = true)
+  public void visitPackagesIndex(
+      long repositoryId,
+      String distribution,
+      String component,
+      String architecture,
+      Consumer<PackageRecord> visitor) {
+    if (visitor == null) return;
+    boolean includeAll = !"all".equals(architecture);
+    int[] row = {0};
+    jdbc.query(
+        connection -> {
+          PreparedStatement statement = connection.prepareStatement(
+              """
+              SELECT * FROM apt_package_record
+              WHERE repository_id = ? AND distribution_name = ? AND component_name = ?
+                AND (architecture = ?%s)
+              ORDER BY package_name, id
+              """.formatted(includeAll ? " OR architecture = 'all'" : ""),
+              ResultSet.TYPE_FORWARD_ONLY,
+              ResultSet.CONCUR_READ_ONLY);
+          statement.setFetchSize(streamingFetchSize);
+          statement.setLong(1, repositoryId);
+          statement.setString(2, distribution);
+          statement.setString(3, component);
+          statement.setString(4, architecture);
+          return statement;
+        },
+        (RowCallbackHandler) result -> visitor.accept(mapPackage(result, row[0]++)));
+  }
+
+  @Override
   public List<PackageRecord> listPackages(long repositoryId, String distribution) {
     return jdbc.query(
         """

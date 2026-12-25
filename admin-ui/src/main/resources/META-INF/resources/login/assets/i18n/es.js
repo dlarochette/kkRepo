@@ -1,6 +1,16 @@
 // kkRepo UI dictionary: English source text -> translation. Machine translated, review welcome.
 // Templates use {1}, {2}… for captured values; see PATTERNS in ../ui-i18n.js.
 window.kkrepoI18n?.registerDictionary("es", {
+    "Suites": "Suites",
+    "Suite": "Suite",
+    "Aliases": "Alias",
+    "Components": "Componentes",
+    "Architectures": "Arquitecturas",
+    "Add suite": "Añadir suite",
+    "Enforce configured suites": "Restringir a las suites configuradas",
+    "Each suite publishes its own signed dists/<suite> tree with every configured component and architecture. Aliases answer with the same signed metadata under extra names, like Debian's stable pointer or Ubuntu's devel suite.": "Cada suite publica su propio árbol dists/<suite> firmado con todos los componentes y arquitecturas configurados. Los alias devuelven los mismos metadatos firmados con nombres adicionales, como el puntero stable de Debian o la suite devel de Ubuntu.",
+    "APT hosted repositories need at least one suite.": "Los repositorios APT alojados necesitan al menos una suite.",
+    "Every APT suite row needs a suite name, or remove the empty row.": "Cada fila de suite APT necesita un nombre o elimine la fila vacía.",
     "Enable signed login in the server configuration before creating, rotating or enabling keys.": "Habilite el inicio de sesión firmado en la configuración del servidor antes de crear, rotar o habilitar claves.",
     "Enable signed login in the server configuration on every replica to create, rotate or enable keys. Existing keys cannot authenticate while it is disabled.": "Habilite el inicio de sesión firmado en la configuración del servidor en cada réplica para crear, rotar o habilitar claves. Las claves existentes no pueden autenticarse mientras esté deshabilitado.",
     "User": "Usuario",

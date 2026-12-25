@@ -70,12 +70,15 @@ final class AptProxyProjectionService {
       verifyAndBindKnownPackage(runtime, requested.normalized());
       return;
     }
+    String distribution = settings == null
+        ? requested.distribution()
+        : settings.canonicalDistribution(requested.distribution());
     try {
       if (requested.kind() == AptPath.Kind.RELEASE
           || requested.kind() == AptPath.Kind.IN_RELEASE) {
-        if (requested.distribution() != null) refreshRelease(runtime, requested.distribution());
+        if (distribution != null) refreshRelease(runtime, distribution);
       } else if (requested.kind() == AptPath.Kind.PACKAGES) {
-        projectIndex(runtime, requested, false);
+        projectIndex(runtime, requested, distribution, false);
       }
     } catch (RuntimeException failure) {
       log.warn(
@@ -89,23 +92,39 @@ final class AptProxyProjectionService {
       RepositoryRuntime runtime,
       AptRepositorySettings.Settings settings,
       String distribution) {
-    AptRegistryDao.ProxyDistribution release = refreshRelease(runtime, distribution);
+    AptRepositorySettings.Suite suite = settings.suite(distribution);
+    String canonical = suite == null ? distribution : suite.name();
+    List<String> components = suite == null
+        ? List.of(settings.component()) : suite.components();
+    List<String> architectures = suite == null
+        ? settings.architectures() : suite.architectures();
+    AptRegistryDao.ProxyDistribution release = refreshRelease(runtime, canonical);
     LinkedHashMap<String, AptRegistryDao.PackageRecord> projected = new LinkedHashMap<>();
-    LinkedHashSet<String> indexArchitectures = new LinkedHashSet<>(settings.architectures());
-    indexArchitectures.add("all");
-    for (String architecture : indexArchitectures) {
-      String indexPath = chooseIndexPath(
-          release, distribution, settings.component(), architecture);
-      if (indexPath == null) {
-        if ("all".equals(architecture)) continue;
-        throw new MavenExceptions.BadUpstreamException(
-            "Upstream APT Release does not publish Packages for "
-                + settings.component() + "/" + architecture);
+    int resolved = 0;
+    for (String component : components) {
+      LinkedHashSet<String> indexArchitectures = new LinkedHashSet<>(architectures);
+      indexArchitectures.add("all");
+      for (String architecture : indexArchitectures) {
+        String indexPath = chooseIndexPath(release, canonical, component, architecture);
+        if (indexPath == null) {
+          if (!"all".equals(architecture)) {
+            log.warn(
+                "Upstream APT Release does not publish {} for {}/{}; the local index stays empty",
+                architecture, canonical, component);
+          }
+          continue;
+        }
+        resolved++;
+        AptPath parsed = paths.parse(indexPath);
+        for (AptRegistryDao.PackageRecord row : parseIndex(runtime, release, parsed, canonical)) {
+          projected.put(coordinate(row), row);
+        }
       }
-      AptPath parsed = paths.parse(indexPath);
-      for (AptRegistryDao.PackageRecord row : parseIndex(runtime, release, parsed)) {
-        projected.put(coordinate(row), row);
-      }
+    }
+    if (resolved == 0) {
+      throw new MavenExceptions.BadUpstreamException(
+          "Upstream APT Release does not publish any configured component/architecture for "
+              + canonical);
     }
     if (projected.size() > MAX_RESIGN_PACKAGES) {
       throw new MavenExceptions.BadUpstreamException(
@@ -135,9 +154,9 @@ final class AptProxyProjectionService {
       AptRegistryDao.PackageRecord saved = saveIfChanged(row);
       currentCoordinates.add(coordinate(saved));
     }
-    for (AptRegistryDao.PackageRecord stale : registry.listPackages(runtime.id(), distribution)) {
+    for (AptRegistryDao.PackageRecord stale : registry.listPackages(runtime.id(), canonical)) {
       if (!AptRegistryDao.SOURCE_PROXY.equals(stale.sourceKind())
-          || !settings.component().equals(stale.component())
+          || !components.contains(stale.component())
           || currentCoordinates.contains(coordinate(stale))) {
         continue;
       }
@@ -202,11 +221,15 @@ final class AptProxyProjectionService {
     return registry.findProxyDistribution(runtime.id(), distribution).orElseThrow();
   }
 
-  private void projectIndex(RepositoryRuntime runtime, AptPath path, boolean requireReleaseEntry) {
-    if (path.distribution() == null) return;
+  private void projectIndex(
+      RepositoryRuntime runtime,
+      AptPath path,
+      String distribution,
+      boolean requireReleaseEntry) {
+    if (distribution == null) return;
     AptRegistryDao.ProxyDistribution release = registry.findProxyDistribution(
-        runtime.id(), path.distribution()).orElseGet(
-            () -> refreshRelease(runtime, path.distribution()));
+        runtime.id(), distribution).orElseGet(
+            () -> refreshRelease(runtime, distribution));
     AptRegistryDao.ProxyIndex expected = release.indices().get(path.normalized());
     if (expected == null) {
       if (requireReleaseEntry) {
@@ -215,7 +238,7 @@ final class AptProxyProjectionService {
       }
       return;
     }
-    for (AptRegistryDao.PackageRecord row : parseIndex(runtime, release, path)) {
+    for (AptRegistryDao.PackageRecord row : parseIndex(runtime, release, path, distribution)) {
       saveIfChanged(row);
     }
   }
@@ -223,7 +246,8 @@ final class AptProxyProjectionService {
   private List<AptRegistryDao.PackageRecord> parseIndex(
       RepositoryRuntime runtime,
       AptRegistryDao.ProxyDistribution release,
-      AptPath indexPath) {
+      AptPath indexPath,
+      String distribution) {
     AptRegistryDao.ProxyIndex expected = release.indices().get(indexPath.normalized());
     if (expected == null) {
       throw new MavenExceptions.BadUpstreamException(
@@ -247,7 +271,7 @@ final class AptProxyProjectionService {
           MAX_INDEX_STANZAS,
           AptDeb822.DEFAULT_MAX_FIELDS,
           AptDeb822.DEFAULT_MAX_LINE_LENGTH,
-          stanza -> records.add(packageRecord(runtime, indexPath, stanza)));
+          stanza -> records.add(packageRecord(runtime, indexPath, distribution, stanza)));
     } catch (IOException | RuntimeException invalid) {
       throw new MavenExceptions.BadUpstreamException(
           "Invalid upstream APT Packages index: " + indexPath.normalized(), invalid);
@@ -256,7 +280,10 @@ final class AptProxyProjectionService {
   }
 
   private AptRegistryDao.PackageRecord packageRecord(
-      RepositoryRuntime runtime, AptPath indexPath, AptDeb822.Stanza stanza) {
+      RepositoryRuntime runtime,
+      AptPath indexPath,
+      String distribution,
+      AptDeb822.Stanza stanza) {
     AptPackageControl control = AptPackageControl.from(stanza);
     if (!Objects.equals(indexPath.architecture(), control.architecture())
         && !"all".equals(control.architecture())) {
@@ -273,7 +300,7 @@ final class AptProxyProjectionService {
     return new AptRegistryDao.PackageRecord(
         null,
         runtime.id(),
-        indexPath.distribution(),
+        distribution,
         indexPath.component(),
         control.architecture(),
         control.packageName(),

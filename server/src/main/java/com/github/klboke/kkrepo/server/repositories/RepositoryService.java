@@ -35,6 +35,7 @@ import com.github.klboke.kkrepo.server.cache.GroupMemberAssetCache;
 import com.github.klboke.kkrepo.server.cache.NexusLikeCacheController;
 import com.github.klboke.kkrepo.server.repositories.RepositoryCommands.CargoSettings;
 import com.github.klboke.kkrepo.server.repositories.RepositoryCommands.AptSettings;
+import com.github.klboke.kkrepo.server.repositories.RepositoryCommands.AptSuiteSettings;
 import com.github.klboke.kkrepo.server.repositories.RepositoryCommands.AlpineSettings;
 import com.github.klboke.kkrepo.server.repositories.RepositoryCommands.CreateCommand;
 import com.github.klboke.kkrepo.server.repositories.RepositoryCommands.DockerSettings;
@@ -388,9 +389,10 @@ public class RepositoryService {
         strict, attributes);
     long id = repositoryDao.insert(toInsert);
 
-    if (recipe.format() == RepositoryFormat.APT && aptRegistry != null
-        && apt != null && apt.distribution() != null && !apt.distribution().isBlank()) {
-      aptRegistry.ensureSuite(id, apt.distribution(), java.time.Instant.now());
+    if (recipe.format() == RepositoryFormat.APT && aptRegistry != null && apt != null) {
+      for (String distribution : aptDistributions(apt)) {
+        aptRegistry.ensureSuite(id, distribution, java.time.Instant.now());
+      }
     }
     ensureConfiguredAlpineNamespaces(id, alpine);
     if (recipe.format() == RepositoryFormat.R && rRegistry != null) {
@@ -541,12 +543,12 @@ public class RepositoryService {
     }
     if (recipe.format() == RepositoryFormat.APT && aptRegistry != null) {
       AptSettings settings = readAptAttributes(toUpdate);
-      if (settings.distribution() != null && !settings.distribution().isBlank()) {
-        aptRegistry.ensureSuite(existing.id(), settings.distribution(), java.time.Instant.now());
-        if (existing.type() == RepositoryType.HOSTED
-            || "RESIGN".equals(settings.metadataMode())) {
-          aptRegistry.markSuiteDirty(
-              existing.id(), settings.distribution(), java.time.Instant.now());
+      boolean republish = existing.type() == RepositoryType.HOSTED
+          || "RESIGN".equals(settings.metadataMode());
+      for (String distribution : aptDistributions(settings)) {
+        aptRegistry.ensureSuite(existing.id(), distribution, java.time.Instant.now());
+        if (republish) {
+          aptRegistry.markSuiteDirty(existing.id(), distribution, java.time.Instant.now());
         }
       }
     }
@@ -1829,13 +1831,6 @@ public class RepositoryService {
     String metadataMode = source.metadataMode() == null || source.metadataMode().isBlank()
         ? (hosted ? "RESIGN" : "PASSTHROUGH")
         : source.metadataMode().trim().toUpperCase(java.util.Locale.ROOT);
-    if (hosted && distribution.isBlank()) {
-      throw new RepositoryValidationException("apt.distribution is required for hosted repositories");
-    }
-    if (enforce && distribution.isBlank()) {
-      throw new RepositoryValidationException(
-          "apt.distribution is required when apt.enforceDistribution is enabled");
-    }
     if (!distribution.isBlank()) requireAptSegment("distribution", distribution, 128);
     requireAptSegment("component", component, 128);
     if (hosted && flat) {
@@ -1858,15 +1853,158 @@ public class RepositoryService {
     }
     String origin = boundedAptText("origin", source.origin(), "kkRepo", 128);
     String label = boundedAptText("label", source.label(), "kkRepo", 128);
+    List<AptSuiteSettings> suites = normalizeAptSuites(
+        source.suites(), component, List.copyOf(architectures), flat);
+    if (hosted && suites.isEmpty() && distribution.isBlank()) {
+      throw new RepositoryValidationException("apt.distribution is required for hosted repositories");
+    }
+    if (enforce && suites.isEmpty() && distribution.isBlank()) {
+      throw new RepositoryValidationException(
+          "apt.distribution is required when apt.enforceDistribution is enabled");
+    }
+    String defaultDistribution = suites.isEmpty() ? distribution : suites.get(0).name();
+    String defaultComponent = suites.isEmpty() ? component : suites.get(0).components().get(0);
+    List<String> defaultArchitectures = suites.isEmpty()
+        ? List.copyOf(architectures) : suites.get(0).architectures();
     return new AptSettings(
-        distribution, component, List.copyOf(architectures), flat, enforce, metadataMode,
-        validUntilDays, origin, label);
+        defaultDistribution, defaultComponent, defaultArchitectures, flat, enforce, metadataMode,
+        validUntilDays, origin, label, suites);
+  }
+
+  /**
+   * Normalizes configured Debian suites (sub-repositories) and their aliases.
+   *
+   * <p>Suite names and aliases share one namespace because APT resolves both as
+   * {@code dists/<name>/}. Components and architectures default to the legacy single-suite
+   * settings so partial API payloads keep working.
+   */
+  private static List<AptSuiteSettings> normalizeAptSuites(
+      List<AptSuiteSettings> input,
+      String defaultComponent,
+      List<String> defaultArchitectures,
+      boolean flat) {
+    if (input == null || input.isEmpty()) return List.of();
+    if (flat) {
+      throw new RepositoryValidationException(
+          "apt.suites is not supported for flat repositories");
+    }
+    if (input.size() > 32) {
+      throw new RepositoryValidationException("apt.suites supports at most 32 suites");
+    }
+    ArrayList<AptSuiteSettings> suites = new ArrayList<>(input.size());
+    LinkedHashMap<String, String> claimed = new LinkedHashMap<>();
+    for (AptSuiteSettings raw : input) {
+      if (raw == null) continue;
+      String name = raw.name() == null ? "" : raw.name().trim();
+      requireAptSegment("suite", name, 128);
+      LinkedHashSet<String> aliases = new LinkedHashSet<>();
+      if (raw.aliases() != null) {
+        for (String alias : raw.aliases()) {
+          String value = alias == null ? "" : alias.trim();
+          if (value.isEmpty()) continue;
+          requireAptSegment("suite alias", value, 128);
+          if (value.equals(name)) {
+            throw new RepositoryValidationException(
+                "apt suite alias must differ from its suite name: " + value);
+          }
+          if (!aliases.add(value)) {
+            throw new RepositoryValidationException("Duplicate apt suite alias: " + value);
+          }
+        }
+      }
+      if (aliases.size() > 16) {
+        throw new RepositoryValidationException(
+            "apt suite " + name + " supports at most 16 aliases");
+      }
+      LinkedHashSet<String> components = new LinkedHashSet<>();
+      if (raw.components() != null) {
+        for (String value : raw.components()) {
+          String normalized = value == null ? "" : value.trim();
+          if (normalized.isEmpty()) continue;
+          requireAptSegment("component", normalized, 128);
+          components.add(normalized);
+        }
+      }
+      if (components.isEmpty()) components.add(defaultComponent);
+      if (components.size() > 32) {
+        throw new RepositoryValidationException(
+            "apt suite " + name + " supports at most 32 components");
+      }
+      LinkedHashSet<String> architectures = new LinkedHashSet<>();
+      if (raw.architectures() != null) {
+        for (String value : raw.architectures()) {
+          String normalized = value == null ? "" : value.trim().toLowerCase(java.util.Locale.ROOT);
+          if (normalized.isEmpty()) continue;
+          requireAptSegment("architecture", normalized, 64);
+          architectures.add(normalized);
+        }
+      }
+      if (architectures.isEmpty()) architectures.addAll(defaultArchitectures);
+      if (architectures.size() > 32) {
+        throw new RepositoryValidationException(
+            "apt suite " + name + " supports at most 32 architectures");
+      }
+      for (String candidate : claimedCandidates(name, aliases)) {
+        String owner = claimed.putIfAbsent(candidate, name);
+        if (owner != null) {
+          throw new RepositoryValidationException(
+              "APT suite name or alias is used twice: " + candidate);
+        }
+      }
+      suites.add(new AptSuiteSettings(
+          name, List.copyOf(aliases), List.copyOf(components), List.copyOf(architectures)));
+    }
+    return List.copyOf(suites);
+  }
+
+  private static List<String> claimedCandidates(String name, LinkedHashSet<String> aliases) {
+    ArrayList<String> candidates = new ArrayList<>(aliases.size() + 1);
+    candidates.add(name);
+    candidates.addAll(aliases);
+    return candidates;
+  }
+
+  /** Canonical suite names a repository must pre-create durable state for, in order. */
+  private static List<String> aptDistributions(AptSettings settings) {
+    if (settings == null) return List.of();
+    if (settings.suites() != null && !settings.suites().isEmpty()) {
+      ArrayList<String> names = new ArrayList<>(settings.suites().size());
+      for (AptSuiteSettings suite : settings.suites()) {
+        names.add(suite.name());
+      }
+      return List.copyOf(names);
+    }
+    String distribution = settings.distribution();
+    return distribution == null || distribution.isBlank()
+        ? List.of() : List.of(distribution);
   }
 
   private static AptSettings mergeApt(
       AptSettings base, AptSettings incoming, RepositoryType type) {
     if (incoming == null) return normalizeApt(base, type);
     AptSettings current = normalizeApt(base, type);
+    List<AptSuiteSettings> suites;
+    if (incoming.suites() != null) {
+      suites = incoming.suites();
+    } else if (current.suites().size() <= 1) {
+      // Legacy single-suite payloads keep editing distribution/component/architectures directly.
+      AptSuiteSettings existing = current.suites().isEmpty() ? null : current.suites().get(0);
+      String name = incoming.distribution() != null
+          ? incoming.distribution()
+          : (existing == null ? current.distribution() : existing.name());
+      List<String> components = incoming.component() != null
+          ? List.of(incoming.component())
+          : (existing == null ? List.of(current.component()) : existing.components());
+      List<String> architectures = incoming.architectures() != null
+          ? incoming.architectures()
+          : (existing == null ? current.architectures() : existing.architectures());
+      suites = name == null || name.isBlank()
+          ? List.of()
+          : List.of(new AptSuiteSettings(
+              name, existing == null ? List.of() : existing.aliases(), components, architectures));
+    } else {
+      suites = current.suites();
+    }
     return normalizeApt(new AptSettings(
         incoming.distribution() == null ? current.distribution() : incoming.distribution(),
         incoming.component() == null ? current.component() : incoming.component(),
@@ -1877,7 +2015,8 @@ public class RepositoryService {
         incoming.metadataMode() == null ? current.metadataMode() : incoming.metadataMode(),
         incoming.validUntilDays() == null ? current.validUntilDays() : incoming.validUntilDays(),
         incoming.origin() == null ? current.origin() : incoming.origin(),
-        incoming.label() == null ? current.label() : incoming.label()), type);
+        incoming.label() == null ? current.label() : incoming.label(),
+        suites), type);
   }
 
   private static Map<String, Object> aptAttributes(AptSettings settings) {
@@ -1893,6 +2032,18 @@ public class RepositoryService {
     if (apt.validUntilDays() != null) map.put("validUntilDays", apt.validUntilDays());
     map.put("origin", apt.origin());
     map.put("label", apt.label());
+    if (apt.suites() != null && !apt.suites().isEmpty()) {
+      ArrayList<Map<String, Object>> suites = new ArrayList<>(apt.suites().size());
+      for (AptSuiteSettings suite : apt.suites()) {
+        LinkedHashMap<String, Object> entry = new LinkedHashMap<>();
+        entry.put("name", suite.name());
+        entry.put("aliases", suite.aliases());
+        entry.put("components", suite.components());
+        entry.put("architectures", suite.architectures());
+        suites.add(Map.copyOf(entry));
+      }
+      map.put("suites", List.copyOf(suites));
+    }
     return Map.copyOf(map);
   }
 
@@ -1916,7 +2067,31 @@ public class RepositoryService {
         stringOrNull(map.get("metadataMode")),
         intValue(map.get("validUntilDays")),
         stringOrNull(map.get("origin")),
-        stringOrNull(map.get("label"))), record.type());
+        stringOrNull(map.get("label")),
+        readAptSuites(map.get("suites"))), record.type());
+  }
+
+  private static List<AptSuiteSettings> readAptSuites(Object raw) {
+    if (!(raw instanceof Iterable<?> values)) return null;
+    ArrayList<AptSuiteSettings> suites = new ArrayList<>();
+    for (Object value : values) {
+      if (!(value instanceof Map<?, ?> entry)) continue;
+      suites.add(new AptSuiteSettings(
+          stringOrNull(entry.get("name")),
+          strings(entry.get("aliases")),
+          strings(entry.get("components")),
+          strings(entry.get("architectures"))));
+    }
+    return suites.isEmpty() ? null : List.copyOf(suites);
+  }
+
+  private static List<String> strings(Object raw) {
+    if (!(raw instanceof Iterable<?> values)) return null;
+    ArrayList<String> result = new ArrayList<>();
+    for (Object value : values) {
+      if (value != null) result.add(value.toString());
+    }
+    return result.isEmpty() ? null : List.copyOf(result);
   }
 
   private static void requireAptSegment(String field, String value, int maxLength) {

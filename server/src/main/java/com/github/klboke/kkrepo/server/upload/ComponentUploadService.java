@@ -147,7 +147,17 @@ public class ComponentUploadService {
           List.of(
               field("filename", "STRING", "Revision-relative file path", true, null),
               field("asset", "FILE", "Revision file", false, null))),
-      singleAsset("apt"),
+      new UploadDefinition(
+          "apt",
+          false,
+          List.of(
+              field("distribution", "STRING",
+                  "Suite or suite alias; defaults to the repository's first suite", true,
+                  "Component attributes"),
+              field("component", "STRING",
+                  "Suite component, for example main; defaults to the suite's first component",
+                  true, "Component attributes")),
+          List.of(field("asset", "FILE", "Asset", false, null))),
       new UploadDefinition(
           "alpine",
           false,
@@ -601,9 +611,11 @@ public class ComponentUploadService {
     if (!filename.toLowerCase(Locale.ROOT).endsWith(".deb")) {
       throw new UploadValidationException("APT upload requires a .deb package");
     }
+    String distribution = blankToNull(upload.fields().get("distribution"));
+    String component = blankToNull(upload.fields().get("component"));
     try (InputStream body = asset.file().getInputStream()) {
       return List.of(aptService.publish(
-          runtime, filename, body, null, null, createdBy, createdByIp).path());
+          runtime, filename, body, distribution, component, createdBy, createdByIp).path());
     }
   }
 

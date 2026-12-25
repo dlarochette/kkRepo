@@ -1,6 +1,16 @@
 // kkRepo UI dictionary: English source text -> translation. Machine translated, review welcome.
 // Templates use {1}, {2}… for captured values; see PATTERNS in ../ui-i18n.js.
 window.kkrepoI18n?.registerDictionary("ko", {
+    "Suites": "스위트",
+    "Suite": "스위트",
+    "Aliases": "별칭",
+    "Components": "구성 요소",
+    "Architectures": "아키텍처",
+    "Add suite": "스위트 추가",
+    "Enforce configured suites": "구성된 스위트만 허용",
+    "Each suite publishes its own signed dists/<suite> tree with every configured component and architecture. Aliases answer with the same signed metadata under extra names, like Debian's stable pointer or Ubuntu's devel suite.": "각 스위트는 구성된 모든 구성 요소와 아키텍처를 포함하는 서명된 dists/<suite> 트리를 게시합니다. 별칭은 Debian의 stable 포인터나 Ubuntu의 devel 스위트처럼 동일한 서명 메타데이터를 추가 이름으로 제공합니다.",
+    "APT hosted repositories need at least one suite.": "APT 호스팅 리포지토리에는 스위트가 하나 이상 필요합니다.",
+    "Every APT suite row needs a suite name, or remove the empty row.": "각 APT 스위트 행에는 이름이 필요합니다. 빈 행은 삭제하세요.",
     "Enable signed login in the server configuration before creating, rotating or enabling keys.": "키를 생성, 교체 또는 활성화하기 전에 서버 구성에서 서명 로그인을 활성화하십시오.",
     "Enable signed login in the server configuration on every replica to create, rotate or enable keys. Existing keys cannot authenticate while it is disabled.": "키를 생성, 교체 또는 활성화하려면 모든 복제본의 서버 구성에서 서명 로그인을 활성화하십시오. 비활성화되어 있는 동안에는 기존 키로 인증할 수 없습니다.",
     "User": "사용자",

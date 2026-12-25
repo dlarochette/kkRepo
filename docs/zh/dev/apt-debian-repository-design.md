@@ -53,6 +53,30 @@ Nexus 兼容结论：
 - Proxy 在未配置 distribution 时可工作在 multi-distribution 模式；启用 enforce 但未配置 distribution 属于错误配置，kkrepo 应在保存配置时直接拒绝，而不是复制参考实现的 fail-open 行为。
 - Nexus 提供 `/gpg.key`、metadata rebuild 和面向用户的 metadata snapshot 等产品行为；当前版本已用内部 immutable snapshot 保证发布原子性，但不暴露 Nexus 风格的 snapshot 管理 API。
 
+### kkrepo 扩展：多 suite 与 alias
+
+Nexus 的 APT hosted 只有一个 distribution。kkrepo 把 suite 建模为仓库内的持久配置项，
+以便一个仓库覆盖真实发行版的布局，而不用为每个 pocket 建一个仓库：
+
+- 每个仓库配置 `suites[]`，每项包含 canonical `name`、`aliases[]`、`components[]` 和
+  `architectures[]`。Suite 名称与 alias 共享同一命名空间，保存时校验 path-safe 字符集和唯一性。
+- Canonical suite 决定 `dists/<name>/`、package record 的 `distribution_name`、suite revision 和
+  snapshot。Alias 只是读取入口：请求 `dists/<alias>/...` 时映射到 canonical snapshot，
+  响应字节与 canonical 路径完全一致（对应 Debian `stable -> <codename>` 的 symlink 和 Ubuntu
+  `devel`）。
+- 通过 alias 上传时规范化到 canonical suite；alias 不产生独立 package record，也不会单独发布。
+- 每个 suite 对全部 `components × architectures` 生成 `Packages` 及压缩/by-hash 变体，即使
+  component 为空，保证客户端 `deb ... <suite> main contrib` 在 contrib 首次上传前也能 update。
+  `Release` 的 `Components:` / `Architectures:` 反映该 suite 的完整矩阵。
+- `Architecture: all` 的 package 被所有 suite 接受，并进入每个具体 `binary-<arch>/Packages`；
+  存在此类 package 时仍保留 `binary-all/Packages`。
+- `Release` 的 `Suite:` 和 `Codename:` 写入 canonical 名称；kkrepo 不复制 Debian 在 codename 目录中
+  保留 `Suite: stable` 滚动标签的做法，使 `apt-get -t <codename>` 在 alias 切换后保持稳定。
+- 配置兼容：旧客户端的 `distribution` / `component` / `architectures` 字段继续可读写，并在缺失
+  `suites` 时映射为单 suite；更新时 legacy 字段编辑第一个 suite。
+- 迁移：Nexus hosted 仓库仍是单 distribution，恢复时落到目标配置的第一个 suite；目标端多 suite
+  配置不会隐式创建来源中不存在的 suite。
+
 ## 功能范围
 
 ### 第一阶段必须实现
@@ -60,16 +84,16 @@ Nexus 兼容结论：
 1. APT hosted
    - 新增 `RepositoryFormat.APT` 和 `apt-hosted` recipe。
    - 新增独立 `protocol-apt` 模块，承载 path、deb822、Debian version、`.deb` control、Release 和 media type 契约。
-   - 仓库配置至少包含 distribution、默认 component、允许的 architecture、write policy、OpenPGP signing key 和可选 `Valid-Until` 策略。
+   - 仓库配置至少包含 suites（canonical 名称、alias、component、architecture）、write policy、OpenPGP signing key 和可选 `Valid-Until` 策略。
    - 支持 `.deb` 上传、下载、HEAD、删除、条件请求和 Range。
-   - 支持 Nexus 仓库根 POST、Admin UI 上传和 Components API `apt.asset`，三种入口复用同一 importer。
+   - 支持 Nexus 仓库根 POST、Admin UI 上传和 Components API `apt.asset`（可选 `apt.distribution` / `apt.component`），三种入口复用同一 importer。
    - 生成 `Packages`、`Packages.gz`、`Packages.bz2`、`Packages.xz`、`Release`、`InRelease`、`Release.gpg` 和 SHA-256 by-hash 路径。
    - 暴露 ASCII-armored public key 的 `/gpg.key`。
    - 支持 Browse、Search、Usage、cleanup policy、审计和安全扫描。
 
 2. APT proxy passthrough
    - 新增 `apt-proxy` recipe，支持 remote URL、remote authentication、metadata/content TTL、negative cache、auto-block、redirect 和出站地址策略。
-   - 支持单 distribution、多 distribution 和 enforce distribution。
+   - 支持单 suite、多 suite、alias 和 enforce configured suites。
    - 透明缓存上游 `InRelease`、`Release`、`Release.gpg`、Packages/Sources/Contents/Translation/PDiff/by-hash 文件与 package blob，不改写已签名字节。
    - 保持上游相对 `Filename` 语义，使客户端仍通过 `/repository/<proxy>/...` 回到同一 proxy。
    - 解析上游索引只用于 Browse/Search 投影；下载正确性仍由上游签名链、Release checksum 和 package checksum 决定。
@@ -247,7 +271,7 @@ Debian version comparator 必须按官方 algorithm 实现并做 differential te
 ### 通用表复用
 
 - `repository` / `repository_member`：APT repository 定义；第一版没有 APT member。
-- `repository.attributes_json`：distribution、component、architectures、flat/enforce、metadata mode、Valid-Until 和加密后的 proxy credential 等 APT 配置；不另建重复的 config 表。
+- `repository.attributes_json`：suites（canonical 名称、alias、component、architecture）、flat/enforce、metadata mode、Valid-Until 和加密后的 proxy credential 等 APT 配置；不另建重复的 config 表。
 - `component`：distribution/component 下的 package name + version。
 - `asset` / `asset_blob` / `blob`：`.deb`、public key 和 immutable/generated metadata。
 - `browse_node`、search projection、audit、cleanup 和 scan outbox：复用通用能力。
@@ -306,8 +330,8 @@ APT 的正确性单位不是单个 `Packages.gz`，而是一个由同一 signed 
 
 ### Packages
 
-- 每个 `(distribution, component, architecture)` 生成一个稳定的未压缩 Packages snapshot。
-- `Architecture: all` package 如何进入各 architecture index 以 Nexus reference 和真实 APT 客户端结果为准，避免重复或漏包。
+- 每个 `(canonical suite, component, architecture)` 生成一个稳定的未压缩 Packages snapshot；suite 配置的完整 `components × architectures` 矩阵都会生成，空的 component 也会得到空 index。
+- `Architecture: all` package 进入每个具体 `binary-<arch>/Packages`，与 Debian/Ubuntu archive 的真实客户端结果一致；存在此类 package 时额外保留 `binary-all/Packages`。
 - stanza 从已校验 control fields 生成，再追加 canonical `Filename`、`Size`、`MD5sum`、`SHA1` 和 `SHA256`。
 - `Filename` 必须是 archive root 相对路径，不含 `.`、`..`、encoded separator 或 query。
 - 稳定排序至少以 package name、Debian version、architecture 和 filename 为键；具体同版本排序通过 fixture 固定。
@@ -380,7 +404,7 @@ Re-signing 是新的本地 archive，不再是透明 mirror：
 - 刷新时先验证 Release -> Packages 的 SHA-256/size，再主动拉取索引声明的全部 package，验证 Packages -> package 的 SHA-256/size；整批完成后才切换本地 snapshot。
 - 为避免一次刷新无限扩张，单次最多处理 10,000 个 package、20 GiB package 总量；超限时失败关闭。
 - 通过本地 Release 和 signing key 建立新的信任边界；UI 必须明确展示“本地重签名，不代表完整上游镜像”。
-- single-distribution 模式只生成配置的 distribution；multi-distribution 模式把已观察 distribution 持久化到数据库。
+- single-suite 模式只生成配置的 distribution；multi-suite / multi-distribution 模式把已观察 distribution 持久化到数据库，并覆盖每个 suite 的全部 component 与 architecture。
 - 上游 package 从缓存淘汰前必须先发布不再引用它的新 snapshot；否则本地签名会引用不可下载的 Filename。
 - rebuild 失败继续提供上一个本地 snapshot；不能回退到同一路径下签名身份不同的上游 metadata，除非黑盒证明 Nexus 客户端流程需要且 UI 已明确配置该策略。
 - `Enforce Distribution=true` 且 distribution 为空在保存配置时返回 400，避免不安全的 fail-open。
@@ -428,8 +452,8 @@ APT group 不是按路径 first-hit 就能正确实现：
 
 Admin UI：
 
-- 创建 `apt-hosted`：distribution、component、architectures、write policy、signing key、Valid-Until policy。
-- 创建 `apt-proxy`：remote URL、flat、distribution、enforce、passthrough/re-sign、remote auth、TTL、negative cache、auto-block 和 signing key。
+- 创建 `apt-hosted`：suites（名称、alias、component、architecture）、write policy、signing key、Valid-Until policy。
+- 创建 `apt-proxy`：remote URL、flat、suites/alias、enforce、passthrough/re-sign、remote auth、TTL、negative cache、auto-block 和 signing key。
 - 只显示 hosted/proxy，不显示 group member editor。
 - 显示 desired/published revision、last successful rebuild、active key fingerprint、proxy Release identity/观察时间和失败原因。
 - 支持导入/轮换 key、下载 public key 和触发 rebuild；失败重试仍走同一 rebuild 操作。

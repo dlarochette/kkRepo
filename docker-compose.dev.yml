@@ -2,7 +2,7 @@ name: kkrepo-dev
 
 services:
   mysql:
-    image: mysql:8.0
+    image: mysql:8.0-debian
     container_name: kkrepo-mysql
     command:
       - --character-set-server=utf8mb4

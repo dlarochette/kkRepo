@@ -94,6 +94,40 @@ class AptRepositorySettingsTest {
   }
 
   @Test
+  void readsConfiguredSuitesAndResolvesAliases() {
+    RepositoryDao repositories = mock(RepositoryDao.class);
+    AptRepositorySettings settings = new AptRepositorySettings(repositories);
+    RepositoryRuntime runtime = runtime(RepositoryType.HOSTED);
+    Map<String, Object> trixie = Map.of(
+        "name", "trixie",
+        "aliases", List.of("stable", "testing"),
+        "components", List.of("main", "contrib"),
+        "architectures", List.of("AMD64", "arm64"));
+    Map<String, Object> bookworm = Map.of(
+        "name", "bookworm",
+        "aliases", List.of("oldstable"),
+        "components", List.of("main"),
+        "architectures", List.of("amd64"));
+    when(repositories.findById(runtime.id())).thenReturn(Optional.of(record(runtime, Map.of(
+        "apt", Map.of(
+            "distribution", "trixie",
+            "component", "main",
+            "architectures", List.of("amd64"),
+            "suites", List.of(trixie, bookworm))))));
+
+    AptRepositorySettings.Settings actual = settings.get(runtime);
+    assertEquals("trixie", actual.distribution());
+    assertEquals(2, actual.suites().size());
+    assertEquals(List.of("main", "contrib"), actual.suite("trixie").components());
+    assertEquals(List.of("amd64", "arm64"), actual.suite("trixie").architectures());
+    assertEquals("trixie", actual.canonicalDistribution("stable"));
+    assertEquals("node", actual.canonicalDistribution("node"));
+    assertEquals("bookworm", actual.canonicalDistribution("oldstable"));
+    assertTrue(actual.allowsDistribution("testing"));
+    assertFalse(actual.allowsDistribution("sid"));
+  }
+
+  @Test
   void cachesParsedSettingsAndReloadsAfterRepositoryInvalidation() {
     RepositoryDao repositories = mock(RepositoryDao.class);
     RepositoryRuntime runtime = runtime(RepositoryType.HOSTED);

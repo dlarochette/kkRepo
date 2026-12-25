@@ -1,6 +1,16 @@
 // kkRepo UI dictionary: English source text -> translation. Machine translated, review welcome.
 // Templates use {1}, {2}… for captured values; see PATTERNS in ../ui-i18n.js.
 window.kkrepoI18n?.registerDictionary("fr", {
+    "Suites": "Suites",
+    "Suite": "Suite",
+    "Aliases": "Alias",
+    "Components": "Composants",
+    "Architectures": "Architectures",
+    "Add suite": "Ajouter une suite",
+    "Enforce configured suites": "Restreindre aux suites configurées",
+    "Each suite publishes its own signed dists/<suite> tree with every configured component and architecture. Aliases answer with the same signed metadata under extra names, like Debian's stable pointer or Ubuntu's devel suite.": "Chaque suite publie son propre arbre dists/<suite> signé avec tous les composants et architectures configurés. Les alias renvoient les mêmes métadonnées signées sous d'autres noms, comme le pointeur stable de Debian ou la suite devel d'Ubuntu.",
+    "APT hosted repositories need at least one suite.": "Les dépôts APT hébergés nécessitent au moins une suite.",
+    "Every APT suite row needs a suite name, or remove the empty row.": "Chaque ligne de suite APT doit avoir un nom, ou supprimez la ligne vide.",
     "Enable signed login in the server configuration before creating, rotating or enabling keys.": "Activez la connexion signée dans la configuration du serveur avant de créer, renouveler ou activer des clés.",
     "Enable signed login in the server configuration on every replica to create, rotate or enable keys. Existing keys cannot authenticate while it is disabled.": "Activez la connexion signée dans la configuration du serveur sur chaque réplique pour créer, renouveler ou activer des clés. Les clés existantes ne peuvent pas s'authentifier tant qu'elle est désactivée.",
     "User": "Utilisateur",

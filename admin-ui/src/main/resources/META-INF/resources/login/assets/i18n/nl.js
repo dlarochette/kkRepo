@@ -1,6 +1,16 @@
 // kkRepo UI dictionary: English source text -> translation. Machine translated, review welcome.
 // Templates use {1}, {2}… for captured values; see PATTERNS in ../ui-i18n.js.
 window.kkrepoI18n?.registerDictionary("nl", {
+    "Suites": "Suites",
+    "Suite": "Suite",
+    "Aliases": "Aliassen",
+    "Components": "Componenten",
+    "Architectures": "Architecturen",
+    "Add suite": "Suite toevoegen",
+    "Enforce configured suites": "Beperk tot geconfigureerde suites",
+    "Each suite publishes its own signed dists/<suite> tree with every configured component and architecture. Aliases answer with the same signed metadata under extra names, like Debian's stable pointer or Ubuntu's devel suite.": "Elke suite publiceert een eigen ondertekende dists/<suite>-boom met alle geconfigureerde componenten en architecturen. Aliassen leveren dezelfde ondertekende metadata onder extra namen, zoals Debian's stable-pointer of Ubuntu's devel-suite.",
+    "APT hosted repositories need at least one suite.": "APT hosted repositories hebben minstens één suite nodig.",
+    "Every APT suite row needs a suite name, or remove the empty row.": "Elke APT-suite-rij heeft een naam nodig, of verwijder de lege rij.",
     "Enable signed login in the server configuration before creating, rotating or enabling keys.": "Schakel ondertekende aanmelding in de serverconfiguratie in voordat u sleutels maakt, roteert of inschakelt.",
     "Enable signed login in the server configuration on every replica to create, rotate or enable keys. Existing keys cannot authenticate while it is disabled.": "Schakel ondertekende aanmelding in de serverconfiguratie op elke replica in om sleutels te maken, te roteren of in te schakelen. Bestaande sleutels kunnen zich niet authenticeren zolang dit is uitgeschakeld.",
     "User": "Gebruiker",

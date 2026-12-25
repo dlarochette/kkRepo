@@ -21,7 +21,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.mysql.MySQLContainer;
 
 public abstract class MySqlIntegrationTestSupport {
-  private static final MySQLContainer MYSQL = new MySQLContainer("mysql:8.0")
+  // The Debian flavor keeps the BaseOS x86-64 baseline; the default Oracle Linux 9 image
+  // requires x86-64-v2 and cannot run on older Xeon hosts.
+  private static final MySQLContainer MYSQL = new MySQLContainer("mysql:8.0-debian")
       .withDatabaseName("kkrepo")
       .withUsername("kkrepo")
       .withPassword("kkrepo")

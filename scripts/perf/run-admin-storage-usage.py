@@ -37,7 +37,7 @@ def main():
         raise SystemExit(name+' already exists; use the existing fixture or run cleanup first')
     cmd=['docker','run','-d','--name',name,'--cpus','2','--memory','3g']
     if backend=='mysql':
-        cmd+=['-p','127.0.0.1:23306:3306','-e','MYSQL_ROOT_PASSWORD='+PASSWORD,'-e','MYSQL_DATABASE=kkrepo_usage_perf','mysql:8.0','--innodb-buffer-pool-size=1G']
+        cmd+=['-p','127.0.0.1:23306:3306','-e','MYSQL_ROOT_PASSWORD='+PASSWORD,'-e','MYSQL_DATABASE=kkrepo_usage_perf','mysql:8.0-debian','--innodb-buffer-pool-size=1G']
     else:
         cmd+=['-p','127.0.0.1:25432:5432','-e','POSTGRES_PASSWORD='+PASSWORD,'-e','POSTGRES_USER=usageperf','-e','POSTGRES_DB=kkrepo_usage_perf','postgres:12','-c','shared_buffers=1GB']
     run(cmd)

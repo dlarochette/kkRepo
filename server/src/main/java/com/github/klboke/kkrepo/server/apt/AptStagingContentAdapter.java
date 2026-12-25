@@ -63,6 +63,11 @@ final class AptStagingContentAdapter extends PathReplayStagingAdapter {
     return format == RepositoryFormat.APT;
   }
 
+  private String distributedName(RepositoryRuntime runtime, AptPath path) {
+    String resolved = aptHosted.stagedDistribution(runtime, path);
+    return resolved == null ? path.distribution() : resolved;
+  }
+
   @Override
   public Optional<String> normalizePath(String rawPath) {
     try {
@@ -140,10 +145,9 @@ final class AptStagingContentAdapter extends PathReplayStagingAdapter {
             : metadataSnapshots.find(
                 new StagingMetadataSnapshotCache.Key(
                     sessionId, runtime.id(),
-                    "apt:" + path.distribution() + ":"
-                        + (path.component() == null ? "" : path.component())),
+                    "apt:" + distributedName(runtime, path)),
                 loader);
-    String name = AptService.stagedMetadataKey(path, path.distribution(), path.component());
+    String name = AptService.stagedMetadataKey(path, distributedName(runtime, path));
     StagingMetadataSnapshotCache.File file =
         snapshot.map(found -> found.files().get(name)).orElse(null);
     if (file == null) {
@@ -191,8 +195,8 @@ final class AptStagingContentAdapter extends PathReplayStagingAdapter {
       staged.add(new AptRegistryDao.PackageRecord(
           null,
           runtime.id(),
-          path.distribution(),
-          path.component(),
+          null,
+          null,
           String.valueOf(descriptor.get("architecture")),
           String.valueOf(descriptor.get("packageName")),
           String.valueOf(descriptor.get("version")),

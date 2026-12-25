@@ -154,6 +154,121 @@ class AptRepositoryBlackBoxCompatibilityTest {
   }
 
   @Test
+  void hostedSuitesAliasesAndArchitectureAllServeCanonicalMetadataOnCandidate() throws Exception {
+    Config config = Config.load();
+    assumeTrue(config.enabled(), "Set APT_COMPAT_ENABLED=true to run APT compatibility");
+    assumeTrue(!config.referenceOnly(),
+        "Suite and alias coverage is a kkRepo extension; unset APT_COMPAT_REFERENCE_ONLY");
+    assumeTrue(reachable(config.candidateAdmin()),
+        "kkRepo candidate is not reachable at " + config.candidateBase());
+
+    String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+    String repository = "apt-suites-" + suffix;
+    AptCompatibilityFixtures.SigningKey key = AptCompatibilityFixtures.signingKey(
+        "kkRepo APT suites <apt-suites@kkrepo.invalid>");
+    AptCompatibilityFixtures.DebianPackage binary = AptCompatibilityFixtures.deb(
+        "kkrepo-apt-suites-" + suffix, "1.0-1", "amd64", null, "suites");
+    AptCompatibilityFixtures.DebianPackage architectureAll = AptCompatibilityFixtures.deb(
+        "kkrepo-apt-suites-" + suffix + "-all", "2.0-1", "all", null, "arch-all");
+
+    try {
+      createCandidateSuiteHosted(config, repository, key);
+
+      Exchange aliasUpload = componentUpload(
+          config.candidateAdmin(), repository, binary, "stable", "contrib");
+      assertEquals(204, aliasUpload.status(),
+          () -> "suite alias upload: " + aliasUpload.text());
+
+      SnapshotShape canonical = waitForSuiteSnapshot(
+          config.candidate(repository), "trixie", "contrib", binary, null);
+      assertSnapshot(repository, canonical, binary);
+      AptRelease release = AptRelease.parse(canonical.releaseText());
+      assertEquals("trixie", release.fields().get("Suite"));
+      assertEquals("trixie", release.fields().get("Codename"));
+      assertEquals("main contrib", release.fields().get("Components"));
+      assertTrue(List.of(release.fields().get("Architectures").split(" "))
+              .containsAll(List.of("amd64", "arm64")),
+          () -> "Release must list the suite architectures: "
+              + release.fields().get("Architectures"));
+
+      for (String alias : List.of("stable", "testing")) {
+        Exchange aliasRelease = get(
+            config.candidate(repository), "dists/" + alias + "/Release");
+        assertEquals(200, aliasRelease.status(), alias + " Release");
+        assertArrayEquals(canonical.releaseBytes(), aliasRelease.body(),
+            alias + " must serve the canonical Release bytes");
+        Exchange aliasInRelease = get(
+            config.candidate(repository), "dists/" + alias + "/InRelease");
+        assertEquals(200, aliasInRelease.status(), alias + " InRelease");
+        assertEquals(canonical.inRelease(), aliasInRelease.text(),
+            alias + " must serve the canonical InRelease");
+        Exchange aliasIndex = get(config.candidate(repository),
+            "dists/" + alias + "/contrib/binary-amd64/Packages.gz");
+        Exchange canonicalIndex = get(config.candidate(repository),
+            "dists/trixie/contrib/binary-amd64/Packages.gz");
+        assertEquals(200, aliasIndex.status(), alias + " Packages.gz");
+        assertArrayEquals(canonicalIndex.body(), aliasIndex.body(),
+            alias + " must serve the canonical index bytes");
+      }
+
+      Exchange emptyIndex = get(
+          config.candidate(repository), "dists/trixie/main/binary-arm64/Packages");
+      assertEquals(200, emptyIndex.status(), "empty component index must be published");
+      assertEquals(0, emptyIndex.body().length, "main has no packages yet");
+
+      Exchange bookworm = get(config.candidate(repository), "dists/bookworm/Release");
+      assertEquals(200, bookworm.status());
+      assertEquals("main", AptRelease.parse(bookworm.text()).fields().get("Components"));
+      Exchange oldstable = get(config.candidate(repository), "dists/oldstable/Release");
+      assertEquals(200, oldstable.status(), "oldstable alias");
+      assertArrayEquals(bookworm.body(), oldstable.body(),
+          "oldstable alias must serve the bookworm Release");
+
+      assertEquals(404, get(config.candidate(repository), "dists/sid/Release").status(),
+          "unconfigured suites must not be served");
+
+      Exchange canonicalUpload = componentUpload(
+          config.candidateAdmin(), repository, architectureAll, "trixie", "contrib");
+      assertEquals(204, canonicalUpload.status(),
+          () -> "canonical suite upload: " + canonicalUpload.text());
+      SnapshotShape allSnapshot = waitForSuiteSnapshot(
+          config.candidate(repository), "trixie", "contrib", architectureAll, null);
+      assertSnapshot(repository, allSnapshot, architectureAll);
+      for (String architecture : List.of("amd64", "arm64")) {
+        Exchange index = get(config.candidate(repository),
+            "dists/trixie/contrib/binary-" + architecture + "/Packages");
+        assertEquals(200, index.status());
+        assertTrue(AptDeb822.parse(index.text()).stream()
+                .anyMatch(stanza -> architectureAll.name().equals(stanza.get("Package"))),
+            () -> "arch:all package must appear in binary-" + architecture);
+      }
+
+      assertPackageHttp(config.candidate(repository), canonical.packagePath(), binary.bytes());
+
+      Exchange status = send(config.candidateAdmin().request(
+          "/internal/repositories/" + repository + "/apt/status").GET());
+      assertEquals(200, status.status(), () -> "status: " + status.text());
+      var byName = new LinkedHashMap<String, com.fasterxml.jackson.databind.JsonNode>();
+      JSON.readTree(status.body()).path("suites").forEach(
+          node -> byName.put(node.path("distribution").asText(), node));
+      assertTrue(byName.containsKey("trixie"), () -> "status must list trixie: " + byName);
+      assertTrue(byName.containsKey("bookworm"), () -> "status must list bookworm: " + byName);
+      var trixieStatus = byName.get("trixie");
+      assertEquals("stable", trixieStatus.path("aliases").get(0).asText());
+      assertEquals("testing", trixieStatus.path("aliases").get(1).asText());
+      assertEquals("main", trixieStatus.path("components").get(0).asText());
+      assertEquals("contrib", trixieStatus.path("components").get(1).asText());
+      assertEquals("oldstable", byName.get("bookworm").path("aliases").get(0).asText());
+    } finally {
+      if (!config.keepRepositories()) {
+        deleteFixturePackage(config.candidate(repository), binary);
+        deleteFixturePackage(config.candidate(repository), architectureAll);
+        deleteRepository(config.candidateAdmin(), repository);
+      }
+    }
+  }
+
+  @Test
   void proxySha256OnlyIndexAndEncodedPackagePathsMatchNexusWhenConfigured() throws Exception {
     Config config = configured();
     String repository = "apt-proxy-path-" + UUID.randomUUID().toString().substring(0, 8);
@@ -474,6 +589,72 @@ class AptRepositoryBlackBoxCompatibilityTest {
         + (last == null ? "no response" : last.status() + " " + last.text()));
   }
 
+  private static SnapshotShape waitForSuiteSnapshot(
+      Endpoint endpoint,
+      String suite,
+      String component,
+      AptCompatibilityFixtures.DebianPackage expected,
+      String publicKeyFallback) throws Exception {
+    Exchange last = null;
+    for (int attempt = 0; attempt < 120; attempt++) {
+      last = get(endpoint, "dists/" + suite + "/Release");
+      if (last.status() == 200) {
+        LinkedHashMap<String, byte[]> representations = new LinkedHashMap<>();
+        List<AptDeb822.Stanza> packages = List.of();
+        for (String filename : List.of("Packages", "Packages.gz", "Packages.bz2", "Packages.xz")) {
+          Exchange response = get(endpoint, "dists/" + suite + "/" + component
+              + "/binary-" + expected.architecture() + "/" + filename);
+          if (response.status() != 200) continue;
+          representations.put(filename, response.body());
+          if (filename.equals("Packages") && response.body().length > 0) {
+            packages = AptDeb822.parse(new String(response.body(), StandardCharsets.UTF_8));
+          }
+        }
+        if (packages.isEmpty()) {
+          for (Map.Entry<String, byte[]> entry : representations.entrySet()) {
+            byte[] decoded = decompress(entry.getKey(), entry.getValue());
+            packages = AptDeb822.parse(new String(decoded, StandardCharsets.UTF_8));
+            if (!packages.isEmpty()) break;
+          }
+        }
+        String packagePath = packages.stream()
+            .filter(stanza -> expected.name().equals(stanza.get("Package")))
+            .map(stanza -> stanza.get("Filename"))
+            .findFirst().orElse(null);
+        if (packagePath != null) {
+          Exchange signature = get(endpoint, "dists/" + suite + "/Release.gpg");
+          Exchange inRelease = get(endpoint, "dists/" + suite + "/InRelease");
+          Exchange publicKey = get(endpoint, "gpg.key");
+          if (signature.status() != 200 || inRelease.status() != 200
+              || (publicKey.status() != 200 && publicKeyFallback == null)) {
+            Thread.sleep(500L);
+            continue;
+          }
+          String publicArmor;
+          if (publicKey.status() == 200) {
+            publicArmor = publicKey.text();
+          } else {
+            assertNotNull(publicKeyFallback,
+                "repository must expose gpg.key or provide its configured public key");
+            publicArmor = publicKeyFallback;
+          }
+          return new SnapshotShape(
+              last.body(),
+              last.text(),
+              signature.body(),
+              inRelease.text(),
+              packages,
+              packagePath,
+              List.copyOf(representations.keySet()),
+              publicArmor);
+        }
+      }
+      Thread.sleep(500L);
+    }
+    throw new AssertionError("APT suite snapshot did not publish " + expected.filename() + ": "
+        + (last == null ? "no response" : last.status() + " " + last.text()));
+  }
+
   private static void assertPackageHttp(Endpoint endpoint, String path, byte[] expected)
       throws Exception {
     Exchange get = get(endpoint, path);
@@ -575,6 +756,46 @@ class AptRepositoryBlackBoxCompatibilityTest {
     assertEquals(200, rotated.status(), () -> "kkRepo APT key import: " + rotated.text());
   }
 
+  private static void createCandidateSuiteHosted(
+      Config config, String repository, AptCompatibilityFixtures.SigningKey key) throws Exception {
+    var body = JSON.createObjectNode();
+    body.put("name", repository);
+    body.put("recipe", "apt-hosted");
+    body.put("online", true);
+    body.put("blobStoreName", config.candidateBlobStore());
+    body.put("strictContentTypeValidation", true);
+    body.putObject("hosted").put("writePolicy", "ALLOW");
+    var apt = body.putObject("apt");
+    var suites = apt.putArray("suites");
+    var trixie = suites.addObject();
+    trixie.put("name", "trixie");
+    trixie.putArray("aliases").add("stable").add("testing");
+    trixie.putArray("components").add("main").add("contrib");
+    trixie.putArray("architectures").add("amd64").add("arm64");
+    var bookworm = suites.addObject();
+    bookworm.put("name", "bookworm");
+    bookworm.putArray("aliases").add("oldstable");
+    bookworm.putArray("components").add("main");
+    bookworm.putArray("architectures").add("amd64").add("arm64");
+    apt.put("flat", false);
+    apt.put("enforceDistribution", true);
+    apt.put("metadataMode", "RESIGN");
+    apt.put("validUntilDays", 30);
+    Exchange created = send(config.candidateAdmin().request("/internal/repositories")
+        .header("Content-Type", "application/json")
+        .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body))));
+    assertEquals(201, created.status(), () -> "kkRepo APT suite create: " + created.text());
+
+    var signing = JSON.createObjectNode();
+    signing.put("privateKey", key.privateArmor());
+    signing.put("passphrase", "");
+    Exchange rotated = send(config.candidateAdmin().request(
+            "/internal/repositories/" + repository + "/apt/signing-key")
+        .header("Content-Type", "application/json")
+        .PUT(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(signing))));
+    assertEquals(200, rotated.status(), () -> "kkRepo APT suite key import: " + rotated.text());
+  }
+
   private static Exchange rawRootUpload(
       Endpoint endpoint, AptCompatibilityFixtures.DebianPackage fixture) throws Exception {
     return send(endpoint.request("")
@@ -586,23 +807,57 @@ class AptRepositoryBlackBoxCompatibilityTest {
       AdminEndpoint endpoint,
       String repository,
       AptCompatibilityFixtures.DebianPackage fixture) throws Exception {
+    return componentUpload(endpoint, repository, fixture, null, null);
+  }
+
+  private static Exchange componentUpload(
+      AdminEndpoint endpoint,
+      String repository,
+      AptCompatibilityFixtures.DebianPackage fixture,
+      String distribution,
+      String component) throws Exception {
     Multipart multipart = new Multipart().file(
         "apt.asset", fixture.filename(), "application/vnd.debian.binary-package", fixture.bytes());
+    if (distribution != null) multipart.field("apt.distribution", distribution);
+    if (component != null) multipart.field("apt.component", component);
     return send(endpoint.request(
             "/service/rest/v1/components?repository=" + encode(repository))
         .header("Content-Type", multipart.contentType())
         .POST(HttpRequest.BodyPublishers.ofByteArray(multipart.body())));
   }
 
-  private static void deleteRepository(AdminEndpoint endpoint, String repository) {
+  private static void deleteFixturePackage(
+      Endpoint endpoint, AptCompatibilityFixtures.DebianPackage fixture) {
+    String first = fixture.name().substring(0, 1).toLowerCase(java.util.Locale.ROOT);
+    String path = "pool/" + first + "/" + fixture.name() + "/" + fixture.filename();
     try {
-      send(endpoint.request("/service/rest/v1/repositories/" + encode(repository))
-          .DELETE());
+      send(endpoint.request(path).DELETE());
     } catch (Exception ignored) {
+      // Best-effort cleanup of an opt-in live fixture.
+    }
+  }
+
+  private static void deleteRepository(AdminEndpoint endpoint, String repository) {
+    for (int attempt = 0; attempt < 5; attempt++) {
       try {
-        send(endpoint.request("/internal/repositories/" + encode(repository)).DELETE());
-      } catch (Exception ignoredAgain) {
+        Exchange response = send(endpoint.request(
+            "/service/rest/v1/repositories/" + encode(repository)).DELETE());
+        if (response.status() == 204 || response.status() == 404) {
+          return;
+        }
+        Exchange internal = send(endpoint.request(
+            "/internal/repositories/" + encode(repository)).DELETE());
+        if (internal.status() == 204 || internal.status() == 404) {
+          return;
+        }
+      } catch (Exception ignored) {
         // Best-effort cleanup for opt-in live fixtures.
+      }
+      try {
+        Thread.sleep(1000L);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        return;
       }
     }
   }
@@ -878,6 +1133,7 @@ class AptRepositoryBlackBoxCompatibilityTest {
   private static final class Multipart {
     private final String boundary = "kkrepo-apt-" + UUID.randomUUID();
     private final ByteArrayOutputStream body = new ByteArrayOutputStream();
+    private boolean closed;
 
     Multipart file(String field, String filename, String contentType, byte[] bytes)
         throws Exception {
@@ -886,7 +1142,14 @@ class AptRepositoryBlackBoxCompatibilityTest {
           + filename + "\"\r\n");
       write("Content-Type: " + contentType + "\r\n\r\n");
       body.write(bytes);
-      write("\r\n--" + boundary + "--\r\n");
+      write("\r\n");
+      return this;
+    }
+
+    Multipart field(String name, String value) throws Exception {
+      write("--" + boundary + "\r\n");
+      write("Content-Disposition: form-data; name=\"" + name + "\"\r\n\r\n");
+      write(value + "\r\n");
       return this;
     }
 
@@ -894,7 +1157,11 @@ class AptRepositoryBlackBoxCompatibilityTest {
       return "multipart/form-data; boundary=" + boundary;
     }
 
-    byte[] body() {
+    byte[] body() throws Exception {
+      if (!closed) {
+        write("--" + boundary + "--\r\n");
+        closed = true;
+      }
       return body.toByteArray();
     }
 

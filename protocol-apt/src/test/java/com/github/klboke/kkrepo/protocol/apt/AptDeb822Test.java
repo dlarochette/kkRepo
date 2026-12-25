@@ -31,6 +31,12 @@ class AptDeb822Test {
   }
 
   @Test
+  void parsesAnEmptyIndexAsNoStanzas() {
+    assertEquals(List.of(), AptDeb822.parse(""));
+    assertThrows(IllegalArgumentException.class, () -> AptDeb822.parseSingle(""));
+  }
+
+  @Test
   void rendersFieldsInStableInsertionOrder() {
     LinkedHashMap<String, String> fields = new LinkedHashMap<>();
     fields.put("Package", "demo");

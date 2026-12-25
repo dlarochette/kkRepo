@@ -2,10 +2,12 @@ package com.github.klboke.kkrepo.server.repositories;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.klboke.kkrepo.core.RepositoryFormat;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class RepositoryFormatJsonTest {
@@ -38,5 +40,27 @@ class RepositoryFormatJsonTest {
     assertThrows(
         JsonProcessingException.class,
         () -> mapper.readValue("\"maven\"", RepositoryFormat.class));
+  }
+
+  @Test
+  void aptSuitesRoundTripThroughTheRepositoryApiPayload() throws Exception {
+    String json = """
+        {"name":"apt","recipe":"apt-hosted","apt":{"suites":[
+          {"name":"trixie","aliases":["stable"],"components":["main","contrib"],
+           "architectures":["amd64","arm64"]},
+          {"name":"bookworm","aliases":["oldstable"],"components":["main"],
+           "architectures":["amd64"]}]}}
+        """;
+    var command = mapper.readValue(json, RepositoryCommands.CreateCommand.class);
+    assertEquals(2, command.apt().suites().size());
+    assertEquals("trixie", command.apt().suites().get(0).name());
+    assertEquals(List.of("stable"), command.apt().suites().get(0).aliases());
+    assertEquals(List.of("main", "contrib"), command.apt().suites().get(0).components());
+    assertEquals(List.of("amd64", "arm64"), command.apt().suites().get(0).architectures());
+    assertEquals("bookworm", command.apt().suites().get(1).name());
+
+    String encoded = mapper.writeValueAsString(command.apt());
+    assertTrue(encoded.contains("\"suites\""));
+    assertTrue(encoded.contains("\"oldstable\""));
   }
 }

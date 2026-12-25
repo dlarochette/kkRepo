@@ -51,7 +51,7 @@ export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:15432/kkrepo'
 
 | 服务 | 镜像 | 本地地址 | 说明 |
 | --- | --- | --- | --- |
-| MySQL | `mysql:8.0` | `127.0.0.1:13306` | 自动创建 `kkrepo` 数据库和 `kkrepo` 用户 |
+| MySQL | `mysql:8.0-debian` | `127.0.0.1:13306` | 自动创建 `kkrepo` 数据库和 `kkrepo` 用户 |
 | PostgreSQL | `postgres:16`（默认开发镜像；运行时最低版本为 12） | `127.0.0.1:15432` | 可选 `postgresql` profile；创建相同数据库和用户 |
 | RustFS | `rustfs/rustfs:1.0.0` | S3 API: `http://127.0.0.1:9000`；Console: `http://127.0.0.1:9001` | S3 兼容对象存储，用于验证 OSS/S3 blob store 行为 |
 

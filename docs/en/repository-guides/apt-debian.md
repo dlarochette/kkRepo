@@ -7,10 +7,12 @@ keeping the Nexus-style client root:
 https://nexus.example.com/repository/<repo>/
 ```
 
-Use hosted for private `.deb` publication and proxy for an upstream Debian/Ubuntu archive. APT
-group, hosted source packages, flat hosted repositories, generated Contents/Translation indexes,
-PDiff, and `.udeb` indexes are outside the current support boundary. The Chinese version is
-available in the [APT / Debian 仓库使用指南](../../zh/repository-guides/apt-debian.md).
+Use hosted for private `.deb` publication and proxy for an upstream Debian/Ubuntu archive. Each
+repository can host several suites (the Debian term for a distribution, for example `bookworm`,
+`noble-updates`, or `xia`), each with its own components and architectures and optional aliases.
+APT group, hosted source packages, flat hosted repositories, generated Contents/Translation
+indexes, PDiff, and `.udeb` indexes are outside the current support boundary. The Chinese version
+is available in the [APT / Debian 仓库使用指南](../../zh/repository-guides/apt-debian.md).
 
 ## Create And Configure A Repository
 
@@ -19,17 +21,66 @@ semantics:
 
 | Setting | Hosted | Proxy |
 | --- | --- | --- |
-| Distribution | Required; defaults to `stable` | Optional for multi-distribution passthrough |
-| Component | Defaults to `main` | Component used by locally re-signed metadata |
-| Architectures | Defaults to `amd64`; `all` packages are accepted | Architectures projected when re-signing |
-| Enforce distribution | Enabled by default | Rejects requests outside the configured distribution |
-| Flat | Not supported | Supported only with `PASSTHROUGH` |
+| Suites | Required; one or more `dists/<suite>` trees | Optional for multi-distribution passthrough |
+| Suite name | Served as `dists/<name>/`; defaults to `stable` for new repositories | Canonical suite used for locally re-signed metadata |
+| Aliases | Extra `dists/<alias>/` roots answering with the same signed bytes | Additional accepted names when enforcement is on |
+| Components | Defaults to `main`; every component gets indexes for every architecture | Components projected when re-signing |
+| Architectures | Defaults to `amd64`; `all` packages are accepted everywhere | Architectures projected when re-signing |
+| Enforce configured suites | Enabled for hosted repositories | Rejects requests outside the configured suites and aliases |
+| Flat | Not supported | Supported only with `PASSTHROUGH`; configured suites are ignored because flat archives have no `dists/` tree |
 | Metadata mode | Always `RESIGN` | `PASSTHROUGH` by default, or `RESIGN` |
 | Valid Until days | Optional, `0`-`3650` | Applies to locally re-signed Release metadata |
 | Origin / Label | Defaults to `kkRepo` | Applies to locally re-signed Release metadata |
 
-Distribution, component, and architecture values are validated path segments. A hosted upload whose
-control archive architecture is neither `all` nor one of the configured architectures is rejected.
+Suite names, aliases, components, and architecture values are validated path segments, and a name
+or alias may only be used once per repository. A hosted upload whose control archive architecture is
+neither `all` nor one of the suite's configured architectures is rejected.
+
+## Suites, Aliases, Components, And Architectures
+
+One APT repository publishes a `dists/` tree per suite. For every suite, kkrepo writes a `Packages`
+index (plus `gz`, `bz2`, `xz`, and by-hash variants) for every configured component and
+architecture, so a client line such as
+
+```text
+deb https://nexus.example.com/repository/apt-hosted trixie main contrib
+```
+
+works even before `contrib` receives its first package. The signed `Release` lists the suite's
+complete component and architecture matrix.
+
+Aliases are additional suite names that answer with the exact same signed snapshot, which is how
+the official archives model release pointers:
+
+- Debian publishes `dists/stable`, `dists/testing`, and `dists/oldstable` as pointers to the
+  current codenames, with byte-identical `Release` and `InRelease` files.
+- Ubuntu publishes `dists/devel` for the development series while keeping `noble`,
+  `noble-updates`, `noble-security`, `noble-proposed`, and `noble-backports` as separate suites.
+- Linux Mint publishes one suite per release codename (`wilma`, `xia`, `zara`) with the
+  `main`, `upstream`, `import`, `backport`, `romeo`, `universe`, and `multiverse` components.
+
+A configuration that mirrors those shapes looks like this:
+
+| Repository | Suite | Aliases | Components | Architectures |
+| --- | --- | --- | --- | --- |
+| Debian mirror | `trixie` | `stable`, `testing` | `main`, `contrib`, `non-free`, `non-free-firmware` | `amd64`, `arm64` |
+| Debian stable mirror | `bookworm` | `oldstable` | `main` | `amd64` |
+| Ubuntu mirror | `noble` | | `main`, `restricted`, `universe`, `multiverse` | `amd64`, `arm64` |
+| Ubuntu updates | `noble-updates` | | `main`, `restricted`, `universe`, `multiverse` | `amd64`, `arm64` |
+| Linux Mint | `zara` | | `main`, `upstream`, `import`, `backport`, `romeo`, `universe`, `multiverse` | `amd64`, `i386` |
+
+Uploads that name an alias are stored under the canonical suite, so the alias never grows its own
+package records. Retarget an alias (for example moving `stable` from `bookworm` to `trixie`) by
+editing the suite configuration: the new snapshot is rebuilt for the canonical suites and every
+alias immediately answers with the new bytes.
+
+`Release` reports the canonical suite name in both `Suite:` and `Codename:`. Debian instead keeps a
+rolling label such as `Suite: stable` inside the codename directory; kkrepo prefers the codename so
+that `apt-get -t <codename>` pinning keeps working when an alias moves.
+
+Packages with `Architecture: all` are accepted by every suite and appear in each concrete
+`binary-<arch>/Packages` index, matching Ubuntu and Debian archives. A `binary-all/Packages` index
+is also published while such packages exist.
 
 ## Signing Keys
 
@@ -78,6 +129,22 @@ Configure `/etc/apt/sources.list.d/kkrepo.list`:
 deb [signed-by=/etc/apt/keyrings/kkrepo.asc] https://nexus.example.com/repository/apt-hosted stable main
 ```
 
+With several suites, list each one the way the upstream distribution does. A Debian-style mirror
+uses the codename and lets an alias carry the rolling name:
+
+```text
+deb [signed-by=/etc/apt/keyrings/kkrepo.asc] https://nexus.example.com/repository/debian trixie main contrib
+deb [signed-by=/etc/apt/keyrings/kkrepo.asc] https://nexus.example.com/repository/debian stable main
+```
+
+An Ubuntu mirror keeps one line per pocket and component group:
+
+```text
+deb [signed-by=/etc/apt/keyrings/kkrepo.asc] https://nexus.example.com/repository/ubuntu noble main restricted universe multiverse
+deb [signed-by=/etc/apt/keyrings/kkrepo.asc] https://nexus.example.com/repository/ubuntu noble-updates main restricted universe multiverse
+deb [signed-by=/etc/apt/keyrings/kkrepo.asc] https://nexus.example.com/repository/ubuntu noble-security main restricted universe multiverse
+```
+
 For a private repository, keep credentials out of the URL. Create
 `/etc/apt/auth.conf.d/kkrepo.conf`:
 
@@ -98,7 +165,8 @@ identity before configuring an entirely private client.
 
 ## Publish Binary Packages
 
-Upload through the Nexus-compatible repository-root endpoint:
+Upload through the Nexus-compatible repository-root endpoint. A repository-root upload lands in the
+repository's first suite and its first component:
 
 ```bash
 curl --fail --show-error -u "alice:$KKREPO_PASSWORD" \
@@ -107,16 +175,20 @@ curl --fail --show-error -u "alice:$KKREPO_PASSWORD" \
   https://nexus.example.com/repository/apt-hosted/
 ```
 
-The Components API and administration UI use one `apt.asset` field:
+The Components API and administration UI use the `apt.asset` field plus the optional
+`apt.distribution` (suite name or alias) and `apt.component` selectors:
 
 ```bash
 curl -u "alice:$KKREPO_PASSWORD" \
   -F apt.asset=@demo-package_1.0.0-1_amd64.deb \
+  -F apt.distribution=stable \
+  -F apt.component=contrib \
   'https://nexus.example.com/service/rest/v1/components?repository=apt-hosted'
 ```
 
-Every entrypoint uses the same importer. Before a successful response, kkrepo has parsed the Debian
-control archive, confirmed package/version/architecture identity, checked archive bounds and
+Only configured suites, aliases, and components are accepted; an alias is stored as its canonical
+suite. Every entrypoint uses the same importer. Before a successful response, kkrepo has parsed the
+Debian control archive, confirmed package/version/architecture identity, checked archive bounds and
 checksums, derived the canonical `pool/` path, and durably stored the blob, asset, component, and APT
 package record. Metadata projection is not used to decide whether a hosted write is valid.
 
@@ -136,10 +208,12 @@ curl -u "admin:$KKREPO_PASSWORD" \
 ```
 
 For each suite, `desiredRevision == publishedRevision` and an empty `lastError` mean publication has
-caught up. `lastPublishedAt` records the last successful switch. A failed build leaves the previous
-snapshot online and is retried from durable state.
+caught up. `lastPublishedAt` records the last successful switch. The response also lists every
+suite's aliases, components, and architectures, including configured suites that have not published
+yet. A failed build leaves the previous snapshot online and is retried from durable state.
 
-Use the same synchronous pipeline for an explicit rebuild:
+Use the same synchronous pipeline for an explicit rebuild. An empty body rebuilds every configured
+and observed suite; pass a suite name or alias to rebuild just one:
 
 ```bash
 curl -u "admin:$KKREPO_PASSWORD" \
@@ -159,9 +233,15 @@ administration UI for interactive work.
 | `PASSTHROUGH` | Caches and returns the upstream signed Release, indexes, by-hash paths, and package bytes unchanged. Clients trust the upstream key. | A checksum-matched Release/Packages projection is best effort for Browse/Search. Projection failure never rewrites or blocks an otherwise valid passthrough response. |
 | `RESIGN` | Builds a new local archive signed by the repository key. Clients trust the kkrepo key. | Verifies Release index size/SHA-256, then downloads and verifies every declared binary package before atomically publishing local metadata. |
 
+For re-sign proxies the canonical suite name must exist on the upstream archive; aliases are local
+pointers onto that canonical suite. Passthrough proxies can also run without any configured suite to
+mirror arbitrary distributions unchanged.
+
 The proxy projection is therefore not a deferred validation mechanism for hosted writes. It is a
-bounded catalog/cache projection of an upstream archive. Re-signing fails closed and preserves the
-previous snapshot if the projection is incomplete, exceeds 10,000 packages or 20 GiB, or violates
+bounded catalog/cache projection of an upstream archive. Re-signing covers every configured
+component and architecture of the requested suite, skips component/architecture pairs the upstream
+`Release` does not publish, and fails closed if no configured index exists at all. It also preserves
+the previous snapshot if the projection is incomplete, exceeds 10,000 packages or 20 GiB, or violates
 an expected checksum. Flat proxy repositories support passthrough only.
 
 ## Multi-Replica Publication And Retention
@@ -240,7 +320,8 @@ catalog is stale; do not repair APT tables manually. See the
 | --- | --- |
 | `NO_PUBKEY` or invalid signature | Refresh the scoped `/gpg.key` keyring, verify `signed-by`, and confirm the expected fingerprint after rotation |
 | Upload succeeds but `apt-get update` does not show the version | Check desired/published revisions and `lastError`; allow for debounce or trigger an authorized rebuild |
-| Upload returns `400` | Verify the `.deb` control identity, canonical filename/path, configured distribution/component/architectures, and archive safety limits |
+| Upload returns `400` | Verify the `.deb` control identity, canonical filename/path, the requested suite (or alias), its component, its architectures, and archive safety limits |
+| `apt-get update` returns `404` for `dists/<name>` | Check that `<name>` is a configured suite or alias, or disable enforcement for multi-distribution passthrough |
 | `apt-get update` returns `401` | Check the path-scoped `auth.conf` entry, file mode `0600`, repository READ privilege, and token/password validity |
 | Proxy metadata is available but Browse/Search is empty | In passthrough mode the checksum-verified projection is best effort; inspect the observed Release and index checksums |
 | Re-sign proxy keeps the old snapshot | Check upstream Release/index/package checksums and the 10,000-package/20-GiB projection limits |

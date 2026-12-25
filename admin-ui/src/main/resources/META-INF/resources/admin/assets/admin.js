@@ -431,23 +431,6 @@ const repositoryRequiredFields = [
         && document.getElementById("repository-docker-https-enabled").checked
   },
   {
-    id: "repository-apt-distribution",
-    label: "APT distribution",
-    required: () => currentRecipe()?.format === "apt"
-        && (currentRecipe()?.type === "HOSTED"
-          || document.getElementById("repository-apt-enforce-distribution").checked)
-  },
-  {
-    id: "repository-apt-component",
-    label: "APT component",
-    required: () => currentRecipe()?.format === "apt"
-  },
-  {
-    id: "repository-apt-architectures",
-    label: "APT architectures",
-    required: () => currentRecipe()?.format === "apt"
-  },
-  {
     id: "repository-alpine-distributions",
     label: "Alpine distributions",
     required: () => currentRecipe()?.format === "alpine"
@@ -3028,6 +3011,97 @@ function refreshRepositoryRemoteDefaults(recipe) {
   }
 }
 
+function aptSuiteList(value) {
+  return String(value || "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function aptSuiteRow(values = {}) {
+  const row = document.createElement("tr");
+  const asText = (list) => (Array.isArray(list) ? list.join(", ") : (list || ""));
+  const cell = (className, value, label, placeholder) => {
+    const td = document.createElement("td");
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = className;
+    input.value = value || "";
+    input.placeholder = placeholder;
+    input.setAttribute("aria-label", label);
+    td.appendChild(input);
+    return td;
+  };
+  row.appendChild(cell("apt-suite-name", values.name, "Suite", "bookworm"));
+  row.appendChild(cell("apt-suite-aliases", asText(values.aliases), "Aliases", "stable, oldstable"));
+  row.appendChild(cell("apt-suite-components", asText(values.components) || "main",
+    "Components", "main, contrib"));
+  row.appendChild(cell("apt-suite-architectures",
+    asText(values.architectures) || "amd64", "Architectures", "amd64, arm64"));
+  const actions = document.createElement("td");
+  actions.className = "actions-column";
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "row-action";
+  remove.textContent = "Remove";
+  remove.addEventListener("click", () => {
+    row.remove();
+    if (!document.querySelector("#repository-apt-suites tbody tr")) addAptSuite();
+  });
+  actions.appendChild(remove);
+  row.appendChild(actions);
+  return row;
+}
+
+function addAptSuite(values = {}) {
+  const body = document.querySelector("#repository-apt-suites tbody");
+  if (!body) return;
+  body.appendChild(aptSuiteRow(values));
+}
+
+function setAptSuites(suites) {
+  const body = document.querySelector("#repository-apt-suites tbody");
+  if (!body) return;
+  body.replaceChildren();
+  const list = Array.isArray(suites) ? suites.filter(Boolean) : [];
+  if (!list.length) {
+    addAptSuite({ name: "stable", components: ["main"], architectures: ["amd64"] });
+    return;
+  }
+  list.forEach((suite) => addAptSuite(suite));
+}
+
+function readAptSuites() {
+  return [...document.querySelectorAll("#repository-apt-suites tbody tr")]
+    .map((row) => {
+      const value = (selector) => row.querySelector(selector)?.value.trim() || "";
+      return {
+        name: value(".apt-suite-name"),
+        aliases: aptSuiteList(value(".apt-suite-aliases")),
+        components: aptSuiteList(value(".apt-suite-components")),
+        architectures: aptSuiteList(value(".apt-suite-architectures"))
+      };
+    })
+    .filter((suite) => suite.name || suite.aliases.length
+      || suite.components.length || suite.architectures.length);
+}
+
+function validateAptSuites(recipe) {
+  if (recipe?.format !== "apt") return true;
+  const suites = readAptSuites();
+  if (recipe.type === "HOSTED" && !suites.length) {
+    showToast("APT hosted repositories need at least one suite.", "error");
+    return false;
+  }
+  const missing = suites.find((suite) => !suite.name);
+  if (missing) {
+    showToast("Every APT suite row needs a suite name, or remove the empty row.", "error");
+    document.querySelector("#repository-apt-suites .apt-suite-name")?.focus();
+    return false;
+  }
+  return true;
+}
+
 function refreshAptControls() {
   const recipe = currentRecipe();
   const apt = recipe?.format === "apt";
@@ -3042,6 +3116,7 @@ function refreshAptControls() {
   const flat = document.getElementById("repository-apt-flat");
   if (!proxy) flat.checked = false;
   if (flat.checked && mode.value === "RESIGN") mode.value = "PASSTHROUGH";
+  document.getElementById("repository-apt-suite-editor").hidden = proxy && flat.checked;
   mode.querySelector('option[value="RESIGN"]').disabled = proxy && flat.checked;
   document.getElementById("repository-apt-valid-until-days").disabled = !hosted && mode.value !== "RESIGN";
   document.getElementById("repository-apt-origin").disabled = !hosted && mode.value !== "RESIGN";
@@ -3168,8 +3243,13 @@ async function loadAptStatus(name = editingRepositoryName) {
       : "signing key will be generated on first publication";
     const suites = Array.isArray(status.suites) && status.suites.length
       ? status.suites.map((suite) => {
+        const aliases = Array.isArray(suite.aliases) && suite.aliases.length
+          ? ` (aliases: ${suite.aliases.join(", ")})` : "";
+        const components = Array.isArray(suite.components) && suite.components.length
+          ? ` [${suite.components.join("/")}; ${(suite.architectures || []).join(", ")}]` : "";
         const failure = suite.lastError ? `, last error: ${suite.lastError}` : "";
-        return `${suite.distribution}: ${suite.publishedRevision}/${suite.desiredRevision}${failure}`;
+        return `${suite.distribution}${aliases}${components}: `
+          + `${suite.publishedRevision}/${suite.desiredRevision}${failure}`;
       }).join("; ")
       : "no metadata snapshot published";
     const proxies = Array.isArray(status.proxyDistributions)
@@ -3186,12 +3266,11 @@ async function rebuildAptMetadata() {
   if (!editingRepositoryName) return;
   showToast("Rebuilding APT metadata…");
   try {
-    const distribution = document.getElementById("repository-apt-distribution").value.trim();
     const response = await fetch(
       `/internal/repositories/${encodeURIComponent(editingRepositoryName)}/apt/rebuild`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ distribution: distribution || null })
+        body: JSON.stringify({})
       });
     if (!response.ok) throw new Error(await responseErrorMessage(response));
     showToast("APT metadata rebuilt.", "success");
@@ -3515,16 +3594,16 @@ function repositoryFormPayload() {
     };
   }
   if (recipe?.format === "apt") {
-    const architectures = document.getElementById("repository-apt-architectures").value
-      .split(",")
-      .map((value) => value.trim())
-      .filter(Boolean);
+    const flat = document.getElementById("repository-apt-flat").checked;
+    const suites = flat ? [] : readAptSuites();
+    const primary = suites[0] || { name: "", components: [], architectures: [] };
     const validUntil = document.getElementById("repository-apt-valid-until-days").value;
     payload.apt = {
-      distribution: document.getElementById("repository-apt-distribution").value.trim(),
-      component: document.getElementById("repository-apt-component").value.trim(),
-      architectures,
-      flat: document.getElementById("repository-apt-flat").checked,
+      distribution: primary.name,
+      component: primary.components[0] || "main",
+      architectures: primary.architectures.length ? primary.architectures : ["amd64"],
+      suites,
+      flat,
       enforceDistribution: document.getElementById("repository-apt-enforce-distribution").checked,
       metadataMode: document.getElementById("repository-apt-metadata-mode").value,
       validUntilDays: validUntil === "" ? 0 : Number(validUntil),
@@ -3597,9 +3676,7 @@ function setRepositoryFormDefaults() {
   document.getElementById("repository-docker-connector-port").value = "";
   document.getElementById("repository-docker-connector-public-url").value = "";
   document.getElementById("repository-cargo-require-authentication").checked = false;
-  document.getElementById("repository-apt-distribution").value = "stable";
-  document.getElementById("repository-apt-component").value = "main";
-  document.getElementById("repository-apt-architectures").value = "amd64";
+  setAptSuites([{ name: "stable", components: ["main"], architectures: ["amd64"] }]);
   document.getElementById("repository-apt-flat").checked = false;
   document.getElementById("repository-apt-enforce-distribution").checked = false;
   document.getElementById("repository-apt-metadata-mode").value = "PASSTHROUGH";
@@ -3751,10 +3828,15 @@ function showEditRepositoryForm(name) {
       Boolean(repo.cargo.requireAuthentication);
   }
   if (repo.apt) {
-    document.getElementById("repository-apt-distribution").value = repo.apt.distribution || "";
-    document.getElementById("repository-apt-component").value = repo.apt.component || "main";
-    document.getElementById("repository-apt-architectures").value =
-      Array.isArray(repo.apt.architectures) ? repo.apt.architectures.join(", ") : "amd64";
+    const suites = Array.isArray(repo.apt.suites) && repo.apt.suites.length
+      ? repo.apt.suites
+      : [{
+        name: repo.apt.distribution || "stable",
+        aliases: [],
+        components: [repo.apt.component || "main"],
+        architectures: Array.isArray(repo.apt.architectures) ? repo.apt.architectures : ["amd64"]
+      }];
+    setAptSuites(suites);
     document.getElementById("repository-apt-flat").checked = Boolean(repo.apt.flat);
     document.getElementById("repository-apt-enforce-distribution").checked =
       Boolean(repo.apt.enforceDistribution);
@@ -3818,6 +3900,9 @@ async function saveRepository() {
     return;
   }
   if (!validateRequiredFields(repositoryRequiredFields)) {
+    return;
+  }
+  if (!validateAptSuites(recipe)) {
     return;
   }
   if (recipe.format === "conan" && recipe.type !== "GROUP" && conanManifestDefaults) {
@@ -8840,6 +8925,7 @@ window.addEventListener("kkrepo:i18n-change", updateConanManifestHelp);
 document.getElementById("repository-conan-refresh-status").addEventListener("click", () => loadConanStatus());
 document.getElementById("repository-apt-enforce-distribution").addEventListener("change", refreshAptControls);
 document.getElementById("repository-apt-metadata-mode").addEventListener("change", refreshAptControls);
+document.getElementById("repository-apt-add-suite").addEventListener("click", () => addAptSuite());
 document.getElementById("repository-apt-refresh-status").addEventListener("click", () => loadAptStatus());
 document.getElementById("repository-apt-rebuild").addEventListener("click", rebuildAptMetadata);
 document.getElementById("repository-apt-rotate-key").addEventListener("click", rotateAptSigningKey);

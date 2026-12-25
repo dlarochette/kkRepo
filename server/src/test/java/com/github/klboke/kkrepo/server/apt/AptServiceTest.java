@@ -93,6 +93,49 @@ class AptServiceTest {
   }
 
   @Test
+  void publishesThroughSuiteAliasesIntoTheCanonicalSuiteAndServesAliasMetadata() throws Exception {
+    Fixture fixture = new Fixture();
+    AptRepositorySettings.Settings settings = new AptRepositorySettings.Settings(
+        "trixie", "main", List.of("amd64"), false, true, true, null, "kkRepo", "kkRepo",
+        List.of(new AptRepositorySettings.Suite(
+            "trixie", List.of("stable"), List.of("main", "contrib"), List.of("amd64"))));
+    when(fixture.repositorySettings.get(any())).thenReturn(settings);
+    RepositoryRuntime runtime = runtime(RepositoryType.HOSTED, "ALLOW", null);
+    byte[] archive = archive("demo", "1.0", "amd64");
+    String path = "pool/d/demo/demo_1.0_amd64.deb";
+    when(fixture.assets.storePackage(
+        eq(runtime), eq(path), anyString(), any(), any(), anyString(), anyString(), any()))
+        .thenReturn(asset(runtime, 10L, 20L, 30L, path));
+    when(fixture.registry.savePackage(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+    AptService.PublishedPackage published = fixture.service.publish(
+        runtime, "demo_1.0_amd64.deb", new ByteArrayInputStream(archive),
+        "stable", "contrib", "alice", "ip");
+
+    assertEquals(path, published.path());
+    ArgumentCaptor<AptRegistryDao.PackageRecord> saved =
+        ArgumentCaptor.forClass(AptRegistryDao.PackageRecord.class);
+    verify(fixture.registry).savePackage(saved.capture());
+    assertEquals("trixie", saved.getValue().distribution());
+    assertEquals("contrib", saved.getValue().component());
+
+    AptRegistryDao.Snapshot snapshot = snapshot(runtime, "trixie", 1,
+        Map.of("dists/trixie/main/binary-amd64/Packages", ".apt/packages"));
+    when(fixture.registry.findPublishedSnapshot(runtime.id(), "trixie"))
+        .thenReturn(Optional.of(snapshot));
+    when(fixture.assets.serve(eq(runtime), eq(".apt/packages"), eq(false)))
+        .thenReturn(MavenResponse.noBody(200));
+
+    MavenResponse aliasMetadata = fixture.service.get(
+        runtime, "dists/stable/main/binary-amd64/Packages", false);
+
+    assertEquals(200, aliasMetadata.status());
+    verify(fixture.assets).serve(runtime, ".apt/packages", false);
+    assertThrows(MavenExceptions.MavenNotFoundException.class, () -> fixture.service.get(
+        runtime, "dists/sid/main/binary-amd64/Packages", false));
+  }
+
+  @Test
   void publishesThroughComponentApiAndRetiresReplacedProjection() throws Exception {
     Fixture fixture = new Fixture();
     RepositoryRuntime runtime = runtime(RepositoryType.HOSTED, "ALLOW", null);

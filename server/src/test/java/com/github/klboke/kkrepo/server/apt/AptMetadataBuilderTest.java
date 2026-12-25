@@ -55,7 +55,7 @@ class AptMetadataBuilderTest {
               record("demo", "1.0~rc1", "amd64", "c".repeat(64)));
       records.forEach(visitor);
       return null;
-    }).when(registry).visitPackages(
+    }).when(registry).visitPackagesIndex(
         eq(runtime.id()), eq("stable"), eq("main"), anyString(), any());
     AtomicReference<String> amd64Packages = new AtomicReference<>();
     doAnswer(invocation -> {
@@ -118,6 +118,50 @@ class AptMetadataBuilderTest {
         new AptMetadataBuilder(registry, assets, signing).build(runtime, settings, state, key);
     assertTrue(!built.createdAt().isBefore(Instant.now().minusSeconds(10)));
     assertEquals(11, built.manifest().size());
+  }
+
+  @Test
+  void buildsEveryComponentAndArchitectureOfOneSuite() {
+    AptRegistryDao registry = mock(AptRegistryDao.class);
+    AptAssetSupport assets = mock(AptAssetSupport.class);
+    AptSigningService signing = mock(AptSigningService.class);
+    RepositoryRuntime runtime = runtime();
+    AptRepositorySettings.Settings settings = new AptRepositorySettings.Settings(
+        "trixie", "main", List.of("amd64"), false, true, true, null, "Example", "Example",
+        List.of(new AptRepositorySettings.Suite(
+            "trixie", List.of("stable"), List.of("main", "contrib"),
+            List.of("amd64", "arm64"))));
+    AptRegistryDao.SuiteState state = new AptRegistryDao.SuiteState(
+        runtime.id(), "trixie", 1, Instant.parse("2026-08-08T00:00:00Z"),
+        0, 0, null, null, null, Instant.EPOCH);
+    AptSigningService.SigningMaterial key = new AptSigningService.SigningMaterial(
+        1, "key", "fingerprint", "public", "private", "");
+    when(registry.listArchitectures(eq(runtime.id()), eq("trixie"), anyString()))
+        .thenReturn(List.of());
+    doAnswer(invocation -> {
+      String component = invocation.getArgument(2);
+      String architecture = invocation.getArgument(3);
+      Consumer<AptRegistryDao.PackageRecord> visitor = invocation.getArgument(4);
+      visitor.accept(record(
+          component + "-" + architecture, "1.0", architecture, "a".repeat(64)));
+      return null;
+    }).when(registry).visitPackagesIndex(
+        eq(runtime.id()), eq("trixie"), anyString(), anyString(), any());
+    when(signing.sign(any(), eq(key), any()))
+        .thenReturn(new AptSigningService.SignedRelease(new byte[0], new byte[0]));
+
+    AptMetadataBuilder.BuiltSnapshot built =
+        new AptMetadataBuilder(registry, assets, signing).build(runtime, settings, state, key);
+
+    assertTrue(built.manifest().containsKey("dists/trixie/main/binary-amd64/Packages"));
+    assertTrue(built.manifest().containsKey("dists/trixie/main/binary-arm64/Packages.xz"));
+    assertTrue(built.manifest().containsKey("dists/trixie/contrib/binary-amd64/Packages.gz"));
+    ArgumentCaptor<byte[]> release = ArgumentCaptor.forClass(byte[].class);
+    verify(signing).sign(release.capture(), eq(key), any());
+    String releaseText = new String(release.getValue(), StandardCharsets.UTF_8);
+    assertTrue(releaseText.contains("Suite: trixie"));
+    assertTrue(releaseText.contains("Components: main contrib"));
+    assertTrue(releaseText.contains("Architectures: amd64 arm64"));
   }
 
   private static AptRegistryDao.PackageRecord record(

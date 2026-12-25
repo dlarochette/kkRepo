@@ -2,7 +2,7 @@ name: ${KKREPO_PROJECT_NAME:-kkrepo-quickstart}
 
 services:
   mysql:
-    image: mysql:8.0
+    image: mysql:8.0-debian
     environment:
       MYSQL_ROOT_PASSWORD: ${KKREPO_MYSQL_ROOT_PASSWORD:-kkrepo_root}
       MYSQL_DATABASE: ${KKREPO_MYSQL_DATABASE:-kkrepo}

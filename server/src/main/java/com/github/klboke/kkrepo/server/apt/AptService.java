@@ -91,7 +91,7 @@ public class AptService {
       java.util.Set<String> deletedPaths,
       boolean headOnly) {
     StagedMetadataFiles rendered = stagedMetadataFiles(runtime, path, staged, deletedPaths);
-    String key = stagedMetadataKey(path, rendered.distribution(), rendered.component());
+    String key = stagedMetadataKey(path, rendered.distribution());
     byte[] body = key == null ? null : rendered.files().get(key);
     if (body == null) {
       throw new MavenExceptions.MavenNotFoundException(path.normalized());
@@ -104,21 +104,22 @@ public class AptService {
   }
 
   /** Repository-relative path of the metadata file a request addresses. */
-  static String stagedMetadataKey(AptPath path, String distribution, String component) {
+  static String stagedMetadataKey(AptPath path, String distribution) {
     return switch (path.kind()) {
       case IN_RELEASE -> "dists/" + distribution + "/InRelease";
       case RELEASE -> "dists/" + distribution + "/Release";
       case RELEASE_SIGNATURE -> "dists/" + distribution + "/Release.gpg";
-      case PACKAGES -> "dists/" + distribution + "/" + component
+      case PACKAGES -> "dists/" + distribution + "/" + path.component()
           + "/binary-" + path.architecture() + "/" + path.filename();
       default -> null;
     };
   }
 
   /**
-   * Renders every metadata file of one distribution/component scope: Packages (plus compression
-   * variants), Release, InRelease and Release.gpg. Staging serves them from one snapshot so a
-   * client run does not re-read the registry and re-sign the release once per file.
+   * Renders every metadata file of one suite: Packages (plus compression variants) for each
+   * configured component and architecture, Release, InRelease and Release.gpg. Staging serves
+   * them from one snapshot so a client run does not re-read the registry and re-sign the release
+   * once per file.
    */
   StagedMetadataFiles stagedMetadataFiles(
       RepositoryRuntime runtime,
@@ -127,30 +128,76 @@ public class AptService {
       java.util.Set<String> deletedPaths) {
     requireHosted(runtime);
     AptRepositorySettings.Settings settings = repositorySettings.get(runtime);
-    String distribution = path.distribution() == null
-        ? settings.distribution() : path.distribution();
-    String component = path.component() == null ? settings.component() : path.component();
-    java.util.LinkedHashSet<String> architectures = new java.util.LinkedHashSet<>();
-    architectures.addAll(settings.architectures());
-    architectures.addAll(registry.listArchitectures(runtime.id(), distribution, component));
-    staged.forEach(record -> architectures.add(record.architecture()));
-    Map<String, List<AptRegistryDao.PackageRecord>> byArchitecture =
-        new java.util.LinkedHashMap<>();
-    for (String architecture : architectures) {
-      List<AptRegistryDao.PackageRecord> records = new java.util.ArrayList<>(
-          registry.listPackages(runtime.id(), distribution, component, architecture));
-      if (deletedPaths != null && !deletedPaths.isEmpty()) {
-        records.removeIf(record -> deletedPaths.contains(record.path()));
+    AptRepositorySettings.Suite suite = settings.suite(path.distribution());
+    String distribution = suite == null
+        ? (path.distribution() == null ? settings.distribution() : path.distribution())
+        : suite.name();
+    LinkedHashSet<String> components = new LinkedHashSet<>(
+        suite == null ? List.of(settings.component()) : suite.components());
+    LinkedHashSet<String> architectures = new LinkedHashSet<>(
+        suite == null ? settings.architectures() : suite.architectures());
+    // Staged uploads have no suite/component of their own: promotion replays them through the
+    // repository defaults, so they only belong to the default suite's preview.
+    boolean stagedTargetsThisSuite = distribution.equals(settings.distribution());
+    if (staged != null && stagedTargetsThisSuite) {
+      for (AptRegistryDao.PackageRecord record : staged) {
+        if (record.component() != null) components.add(record.component());
+        if (record.architecture() != null) architectures.add(record.architecture());
       }
-      staged.stream()
-          .filter(record -> architecture.equals(record.architecture()))
-          .forEach(records::add);
-      byArchitecture.put(architecture, records);
     }
+    Map<String, Map<String, List<AptRegistryDao.PackageRecord>>> byComponent =
+        new java.util.LinkedHashMap<>();
+    for (String component : components) {
+      byComponent.put(component, new java.util.LinkedHashMap<>());
+    }
+    for (AptRegistryDao.PackageRecord record : registry.listPackages(runtime.id(), distribution)) {
+      if (deletedPaths != null && deletedPaths.contains(record.path())) continue;
+      byComponent.computeIfAbsent(record.component(), ignored -> new java.util.LinkedHashMap<>())
+          .computeIfAbsent(record.architecture(), ignored -> new java.util.ArrayList<>())
+          .add(record);
+    }
+    if (staged != null && stagedTargetsThisSuite) {
+      for (AptRegistryDao.PackageRecord record : staged) {
+        String component = record.component() == null ? settings.component() : record.component();
+        String architecture = record.architecture() == null
+            ? settings.architectures().get(0) : record.architecture();
+        byComponent.computeIfAbsent(component, ignored -> new java.util.LinkedHashMap<>())
+            .computeIfAbsent(architecture, ignored -> new java.util.ArrayList<>())
+            .add(record.component() == null || record.architecture() == null
+                ? withTarget(record, settings.distribution(), component, architecture)
+                : record);
+      }
+    }
+    java.util.LinkedHashSet<String> indexArchitectures = new java.util.LinkedHashSet<>();
+    boolean hasAll = byComponent.values().stream()
+        .anyMatch(byArch -> !byArch.getOrDefault("all", List.of()).isEmpty());
+    if (hasAll) indexArchitectures.add("all");
+    indexArchitectures.addAll(architectures);
     Map<String, byte[]> files = metadataBuilder.render(
-        settings, distribution, component, List.copyOf(architectures),
-        signing.active(runtime), Instant.now(), byArchitecture);
-    return new StagedMetadataFiles(distribution, component, files);
+        settings, distribution, List.copyOf(components), List.copyOf(indexArchitectures),
+        signing.active(runtime), Instant.now(), byComponent);
+    return new StagedMetadataFiles(distribution, path.component(), files);
+  }
+
+  /** Canonical suite name a staged metadata request addresses. */
+  String stagedDistribution(RepositoryRuntime runtime, AptPath path) {
+    AptRepositorySettings.Settings settings = repositorySettings.get(runtime);
+    AptRepositorySettings.Suite suite = settings.suite(path.distribution());
+    if (suite != null) return suite.name();
+    return path.distribution() == null ? settings.distribution() : path.distribution();
+  }
+
+  private static AptRegistryDao.PackageRecord withTarget(
+      AptRegistryDao.PackageRecord record,
+      String distribution,
+      String component,
+      String architecture) {
+    return new AptRegistryDao.PackageRecord(
+        record.id(), record.repositoryId(), distribution, component, architecture,
+        record.packageName(), record.version(), record.sourcePackage(), record.filename(),
+        record.path(), record.controlFields(), record.md5(), record.sha1(), record.sha256(),
+        record.size(), record.assetId(), record.componentId(), record.sourceKind(),
+        record.revision(), record.indexedAt(), record.createdAt(), record.updatedAt());
   }
 
   /** One rendered distribution/component scope; {@code files} is keyed by repository path. */
@@ -196,8 +243,8 @@ public class AptService {
       String expectedPath) {
     requireHosted(runtime);
     AptRepositorySettings.Settings settings = repositorySettings.get(runtime);
-    String suite = chooseConfigured("distribution", distribution, settings.distribution());
-    String section = chooseConfigured("component", component, settings.component());
+    AptRepositorySettings.Suite suite = requireConfiguredSuite(settings, distribution);
+    String section = requireConfiguredComponent(suite, component);
     try (AptDebPackageInspector.InspectedPackage inspected = inspector.inspect(body, filename)) {
       return publishInspected(
           runtime, settings, inspected, suite, section, actor, ip, expectedPath);
@@ -214,8 +261,8 @@ public class AptService {
       String expectedPath) {
     requireHosted(runtime);
     AptRepositorySettings.Settings settings = repositorySettings.get(runtime);
-    String suite = chooseConfigured("distribution", distribution, settings.distribution());
-    String section = chooseConfigured("component", component, settings.component());
+    AptRepositorySettings.Suite suite = requireConfiguredSuite(settings, distribution);
+    String section = requireConfiguredComponent(suite, component);
     // savePackage marks the suite dirty. Migration deliberately leaves that state unpublished
     // until an administrator imports the source signing key and requests an explicit rebuild.
     return publishInspected(
@@ -226,17 +273,19 @@ public class AptService {
       RepositoryRuntime runtime,
       AptRepositorySettings.Settings settings,
       AptDebPackageInspector.InspectedPackage inspected,
-      String suite,
+      AptRepositorySettings.Suite configuredSuite,
       String section,
       String actor,
       String ip,
       String expectedPath) {
     AptPackageControl control = inspected.control();
     if (!"all".equals(control.architecture())
-        && !settings.architectures().contains(control.architecture())) {
+        && !configuredSuite.architectures().contains(control.architecture())) {
       throw new MavenExceptions.BadRequestException(
-          "APT package architecture is not enabled: " + control.architecture());
+          "APT package architecture is not enabled for suite " + configuredSuite.name()
+              + ": " + control.architecture());
     }
+    String suite = configuredSuite.name();
     String poolPath = poolPath(control, inspected.filename());
     if (expectedPath != null && !poolPath.equals(expectedPath)) {
       throw new MavenExceptions.BadRequestException(
@@ -424,23 +473,49 @@ public class AptService {
     }
   }
 
+  /**
+   * Rebuilds signed metadata. With no suite argument every configured and observed suite is
+   * rebuilt, which is what the administration UI's repository-wide rebuild action expects.
+   */
   public void rebuild(RepositoryRuntime runtime, String distribution) {
     requireApt(runtime);
     AptRepositorySettings.Settings settings = repositorySettings.get(runtime);
-    String suite = distribution == null || distribution.isBlank()
-        ? settings.distribution() : distribution.trim();
-    registry.markSuiteDirty(runtime.id(), suite, Instant.now());
-    publishPending(runtime, settings, suite);
+    LinkedHashSet<String> suites = new LinkedHashSet<>();
+    if (distribution == null || distribution.isBlank()) {
+      registry.listDistributions(runtime.id()).forEach(suites::add);
+      for (AptRepositorySettings.Suite suite : settings.suites()) {
+        suites.add(suite.name());
+      }
+    } else {
+      AptRepositorySettings.Suite suite = settings.suite(distribution.trim());
+      suites.add(suite == null ? distribution.trim() : suite.name());
+    }
+    for (String suite : suites) {
+      registry.markSuiteDirty(runtime.id(), suite, Instant.now());
+      publishPending(runtime, settings, suite);
+    }
   }
 
   public Status status(RepositoryRuntime runtime) {
     requireApt(runtime);
-    List<SuiteStatus> suites = registry.listSuites(runtime.id()).stream()
-        .map(state -> new SuiteStatus(
-            state.distribution(), state.desiredRevision(), state.publishedRevision(),
-            state.signingKeyRevision(), state.lastPublishedAt(), state.lastError(),
-            state.lastErrorAt()))
-        .toList();
+    AptRepositorySettings.Settings settings = repositorySettings.get(runtime);
+    LinkedHashMap<String, SuiteStatus> suites = new LinkedHashMap<>();
+    for (AptRegistryDao.SuiteState state : registry.listSuites(runtime.id())) {
+      AptRepositorySettings.Suite configured = settings.suite(state.distribution());
+      suites.put(state.distribution(), new SuiteStatus(
+          state.distribution(),
+          configured == null ? List.of() : configured.aliases(),
+          configured == null ? List.of() : configured.components(),
+          configured == null ? List.of() : configured.architectures(),
+          state.desiredRevision(), state.publishedRevision(),
+          state.signingKeyRevision(), state.lastPublishedAt(), state.lastError(),
+          state.lastErrorAt()));
+    }
+    for (AptRepositorySettings.Suite configured : settings.suites()) {
+      suites.computeIfAbsent(configured.name(), name -> new SuiteStatus(
+          name, configured.aliases(), configured.components(), configured.architectures(),
+          0, 0, 0, null, null, null));
+    }
     KeyStatus key = registry.findActiveSigningKey(runtime.id())
         .map(row -> new KeyStatus(
             row.revision(), row.keyId(), row.fingerprint(), row.createdAt()))
@@ -450,7 +525,7 @@ public class AptService {
             row.distribution(), row.releaseIdentity(), row.indices().size(),
             row.signatureVerified(), row.observedAt()))
         .toList();
-    return new Status(suites, key, proxies);
+    return new Status(List.copyOf(suites.values()), key, proxies);
   }
 
   private MavenResponse getHosted(
@@ -464,7 +539,14 @@ public class AptService {
           .withHeader("Cache-Control", "public, max-age=31536000, immutable");
     }
     enforceDistribution(settings, path);
-    String distribution = path.distribution() == null ? settings.distribution() : path.distribution();
+    AptRepositorySettings.Suite suite = settings.suite(path.distribution());
+    if (!settings.suites().isEmpty() && path.distribution() != null && suite == null) {
+      throw new MavenExceptions.MavenNotFoundException(path.normalized());
+    }
+    String distribution = suite == null
+        ? (path.distribution() == null ? settings.distribution() : path.distribution())
+        : suite.name();
+    String canonicalPath = canonicalPath(path, suite);
     Optional<AptRegistryDao.Snapshot> published =
         publishedSnapshots.find(runtime.id(), distribution);
     if (published.isEmpty()) {
@@ -482,11 +564,11 @@ public class AptService {
     }
     AptRegistryDao.Snapshot snapshot = published
         .orElseThrow(() -> new MavenExceptions.MavenNotFoundException(path.normalized()));
-    String hidden = snapshot.manifest().get(path.normalized());
+    String hidden = snapshot.manifest().get(canonicalPath);
     if (hidden == null && path.kind() == AptPath.Kind.BY_HASH) {
       hidden = registry.listSnapshots(runtime.id(), distribution, 100).stream()
           .map(AptRegistryDao.Snapshot::manifest)
-          .map(manifest -> manifest.get(path.normalized()))
+          .map(manifest -> manifest.get(canonicalPath))
           .filter(java.util.Objects::nonNull)
           .findFirst()
           .orElse(null);
@@ -549,7 +631,10 @@ public class AptService {
       }
       return response.withHeader("Cache-Control", "public, max-age=31536000, immutable");
     }
-    String distribution = path.distribution() == null ? settings.distribution() : path.distribution();
+    AptRepositorySettings.Suite suite = settings.suite(path.distribution());
+    String distribution = suite != null
+        ? suite.name()
+        : (path.distribution() == null ? settings.distribution() : path.distribution());
     AptRegistryDao.ProxyDistribution upstream = registry.findProxyDistribution(
         runtime.id(), distribution).orElse(null);
     int metadataTtlMinutes = runtime.metadataMaxAgeMinutesOrDefault();
@@ -569,7 +654,7 @@ public class AptService {
               .orElseThrow(() -> new MavenExceptions.MavenNotFoundException(
                   "APT re-signing has no verified cached snapshot yet: " + distribution));
         });
-    String hidden = snapshot.manifest().get(path.normalized());
+    String hidden = snapshot.manifest().get(canonicalPath(path, suite));
     if (hidden == null) throw new MavenExceptions.MavenNotFoundException(path.normalized());
     return assets.serve(runtime, hidden, headOnly);
   }
@@ -701,17 +786,51 @@ public class AptService {
   private static void enforceDistribution(
       AptRepositorySettings.Settings settings, AptPath path) {
     if (settings.enforceDistribution() && path.distribution() != null
-        && !path.distribution().equals(settings.distribution())) {
+        && !settings.allowsDistribution(path.distribution())) {
       throw new MavenExceptions.MavenNotFoundException(path.normalized());
     }
   }
 
-  private static String chooseConfigured(String field, String requested, String configured) {
-    if (requested == null || requested.isBlank()) return configured;
-    String value = requested.trim();
-    if (!value.equals(configured)) {
+  /**
+   * Maps an alias path to the canonical suite path so one signed snapshot answers every alias,
+   * the way Debian serves {@code dists/stable} and {@code dists/<codename>} with identical bytes.
+   */
+  private static String canonicalPath(
+      AptPath path, AptRepositorySettings.Suite suite) {
+    String normalized = path.normalized();
+    if (suite == null || path.distribution() == null
+        || suite.name().equals(path.distribution())) {
+      return normalized;
+    }
+    String prefix = "dists/" + path.distribution() + "/";
+    return normalized.startsWith(prefix)
+        ? "dists/" + suite.name() + "/" + normalized.substring(prefix.length())
+        : normalized;
+  }
+
+  /**
+   * Resolves a requested suite name, alias or {@code null} (the repository default) to the
+   * configured suite. Aliases are served and written as their canonical suite.
+   */
+  private static AptRepositorySettings.Suite requireConfiguredSuite(
+      AptRepositorySettings.Settings settings, String requested) {
+    String value = requested == null || requested.isBlank()
+        ? settings.distribution() : requested.trim();
+    AptRepositorySettings.Suite suite = settings.suite(value);
+    if (suite == null) {
       throw new MavenExceptions.BadRequestException(
-          "APT " + field + " does not match repository configuration: " + configured);
+          "APT distribution is not configured for this repository: " + value);
+    }
+    return suite;
+  }
+
+  private static String requireConfiguredComponent(
+      AptRepositorySettings.Suite suite, String requested) {
+    String value = requested == null || requested.isBlank()
+        ? suite.components().get(0) : requested.trim();
+    if (!suite.components().contains(value)) {
+      throw new MavenExceptions.BadRequestException(
+          "APT component is not configured for suite " + suite.name() + ": " + value);
     }
     return value;
   }
@@ -763,6 +882,9 @@ public class AptService {
 
   public record SuiteStatus(
       String distribution,
+      List<String> aliases,
+      List<String> components,
+      List<String> architectures,
       long desiredRevision,
       long publishedRevision,
       int signingKeyRevision,

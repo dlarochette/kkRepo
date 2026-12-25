@@ -73,7 +73,7 @@ class OhpmHostedRuntimeTest {
 
   @Test
   void mysqlHostedWorksAcrossReplicas() throws Exception {
-    try (var database = new MySQLContainer("mysql:8.0")
+    try (var database = new MySQLContainer("mysql:8.0-debian")
         .withDatabaseName("kkrepo").withUsername("kkrepo").withPassword("kkrepo")) {
       database.start();
       verify("mysql", database.getJdbcUrl()
