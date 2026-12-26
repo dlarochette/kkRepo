@@ -574,7 +574,6 @@ public class DockerRegistryController {
       throw new DockerProtocolException(DockerErrorCode.UNAVAILABLE, "Repository is offline");
     }
   }
-
   private static String userId(HttpServletRequest request) {
     Object subject = request.getAttribute(AuthenticatedSubject.REQUEST_ATTRIBUTE);
     return subject instanceof AuthenticatedSubject authenticated ? authenticated.userId() : "anonymous";

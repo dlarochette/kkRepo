@@ -2213,6 +2213,7 @@ public class RepositoryService implements RepositoryQueries {
     return format == RepositoryFormat.PUB || format == RepositoryFormat.COMPOSER
         || format == RepositoryFormat.HELM
         || format == RepositoryFormat.TERRAFORM || format == RepositoryFormat.SWIFT
-        || format == RepositoryFormat.ANSIBLEGALAXY || format == RepositoryFormat.CONDA;
+        || format == RepositoryFormat.ANSIBLEGALAXY || format == RepositoryFormat.CONDA
+        || format == RepositoryFormat.ARCH;
   }
 }
