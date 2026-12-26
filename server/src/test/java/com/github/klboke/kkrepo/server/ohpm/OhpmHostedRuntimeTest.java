@@ -15,11 +15,11 @@ import com.github.klboke.kkrepo.protocol.ohpm.OhpmPackageId;
 import com.github.klboke.kkrepo.server.BlobStoresController;
 import com.github.klboke.kkrepo.server.KkRepoApplication;
 import com.github.klboke.kkrepo.server.blob.BlobReferenceCodec;
-import com.github.klboke.kkrepo.server.maven.BlobStorageRegistry;
-import com.github.klboke.kkrepo.server.maven.RepositoryRuntimeRegistry;
+import com.github.klboke.kkrepo.server.runtime.BlobStorageRegistry;
+import com.github.klboke.kkrepo.server.runtime.RepositoryRuntimeRegistry;
 import com.github.klboke.kkrepo.server.raw.RawHostedService;
-import com.github.klboke.kkrepo.server.repositories.RepositoryCommands.CreateCommand;
-import com.github.klboke.kkrepo.server.repositories.RepositoryCommands.HostedSettings;
+import com.github.klboke.kkrepo.server.catalog.RepositoryCommands.CreateCommand;
+import com.github.klboke.kkrepo.server.catalog.RepositoryCommands.HostedSettings;
 import com.github.klboke.kkrepo.server.repositories.RepositoryService;
 import com.github.klboke.kkrepo.server.security.SecurityManagementService;
 import com.github.klboke.kkrepo.server.security.SecurityPayloads.AdminBootstrapCommand;
@@ -46,16 +46,16 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
-import org.testcontainers.mysql.MySQLContainer;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream;
 
+@ExtendWith(OhpmRuntimeDatabases.Resolver.class)
 class OhpmHostedRuntimeTest {
   private static final ObjectMapper JSON = new ObjectMapper();
   private static final String PACKAGE = "@scope/example";
@@ -63,22 +63,13 @@ class OhpmHostedRuntimeTest {
   @TempDir Path directory;
 
   @Test
-  void postgresHostedWorksAcrossReplicas() throws Exception {
-    try (var database = new PostgreSQLContainer("postgres:12")
-        .withDatabaseName("kkrepo").withUsername("kkrepo").withPassword("kkrepo")) {
-      database.start();
-      verify("postgresql", database.getJdbcUrl());
-    }
+  void postgresHostedWorksAcrossReplicas(OhpmRuntimeDatabases databases) throws Exception {
+    verify("postgresql", databases.postgres());
   }
 
   @Test
-  void mysqlHostedWorksAcrossReplicas() throws Exception {
-    try (var database = new MySQLContainer("mysql:8.0")
-        .withDatabaseName("kkrepo").withUsername("kkrepo").withPassword("kkrepo")) {
-      database.start();
-      verify("mysql", database.getJdbcUrl()
-          + "?useSSL=false&allowPublicKeyRetrieval=true&connectionTimeZone=UTC");
-    }
+  void mysqlHostedWorksAcrossReplicas(OhpmRuntimeDatabases databases) throws Exception {
+    verify("mysql", databases.mysql());
   }
 
   private void verify(String databaseType, String jdbcUrl) throws Exception {
@@ -319,14 +310,14 @@ class OhpmHostedRuntimeTest {
     assertEquals("@kkrepo/managed", detail.path("ohpm").path("name").asText());
     assertEquals("beta", detail.path("ohpm").path("dist-tags").get(0).asText());
     assertEquals(128, detail.path("checksum").path("sha512").asText().length());
-    second.getBean(com.github.klboke.kkrepo.server.repositories.RepositoryCatalogCache.class).syncDatabaseToMemory();
+    second.getBean(com.github.klboke.kkrepo.server.catalog.RepositoryCatalogCache.class).syncDatabaseToMemory();
     var search = assertStatus(client, "GET", secondBase + "/internal/search/components?format=ohpm",
         managementToken, null, 200);
     assertTrue(search.body().contains("\"browsePath\":\"@kkrepo/managed/1.0.0\""), search.body());
     assertStatus(client, "POST", firstBase + "/internal/repositories", managementToken,
         JSON.writeValueAsString(new CreateCommand("ohpm-managed-group", "ohpm-group", true,
         "default", false, null, null, null, null, null,
-        new com.github.klboke.kkrepo.server.repositories.RepositoryCommands.GroupSettings(List.of("ohpm")))), 201);
+        new com.github.klboke.kkrepo.server.catalog.RepositoryCommands.GroupSettings(List.of("ohpm")))), 201);
     assertStatus(client, "PUT", firstBase + "/internal/repositories/ohpm-managed-group/members", managementToken,
         "{\"memberNames\":[\"ohpm\"]}", 200);
     var groupListing = JSON.readTree(assertStatus(client, "GET",
@@ -424,15 +415,15 @@ class OhpmHostedRuntimeTest {
     String bearer = "Bearer " + token;
     String manifest = "{name:'@kkrepo/allowed',version:'1.0.0',main:'Index.ets'}";
     var denied = managementUpload(client, url(second), bearer,
-        OhpmArchiveUploadTest.har(manifest.replace("allowed", "denied")), null);
+        OhpmTestFixtures.har(manifest.replace("allowed", "denied")), null);
     assertEquals(403, denied.statusCode(), denied.body());
     var runtime = second.getBean(RepositoryRuntimeRegistry.class).resolve("ohpm").orElseThrow();
     var assets = second.getBean(AssetDao.class);
     assertTrue(assets.findAssetByPath(runtime.id(), "@kkrepo/denied").isEmpty());
-    var allowed = managementUpload(client, url(second), bearer, OhpmArchiveUploadTest.har(manifest), null);
+    var allowed = managementUpload(client, url(second), bearer, OhpmTestFixtures.har(manifest), null);
     assertEquals(204, allowed.statusCode(), allowed.body());
     assertStatus(client, "GET", url(first) + "/repository/ohpm/@kkrepo%2fallowed", token, null, 200);
-    byte[] nextVersion = OhpmArchiveUploadTest.har(manifest.replace("1.0.0", "2.0.0"));
+    byte[] nextVersion = OhpmTestFixtures.har(manifest.replace("1.0.0", "2.0.0"));
     assertEquals(403, managementUpload(client, url(second), bearer, nextVersion, null).statusCode());
     assertTrue(assets.findAssetByPath(runtime.id(), "@kkrepo/allowed/-/@kkrepo/allowed-2.0.0.har").isEmpty());
     security.savePrivilege(new PrivilegeCommand("ohpm-team-publish", "OHPM publish", "", "repository-content-selector",
@@ -442,7 +433,7 @@ class OhpmHostedRuntimeTest {
     security.saveRole(new RoleCommand("ohpm-uploader", "Local", "OHPM uploader", "", false,
         List.of(), List.of(), Map.of()));
     assertEquals(403, managementUpload(client, url(second), bearer,
-        OhpmArchiveUploadTest.har(manifest.replace("1.0.0", "3.0.0")), null).statusCode());
+        OhpmTestFixtures.har(manifest.replace("1.0.0", "3.0.0")), null).statusCode());
     assertTrue(assets.findAssetByPath(runtime.id(), "@kkrepo/allowed/-/@kkrepo/allowed-3.0.0.har").isEmpty());
   }
 

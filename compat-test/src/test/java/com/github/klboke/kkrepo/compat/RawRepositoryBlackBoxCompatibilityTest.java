@@ -27,6 +27,83 @@ class RawRepositoryBlackBoxCompatibilityTest {
       .build();
 
   @Test
+  void offlineRejectsDirectRequestsAndChecksGroupMemberPolicy() throws Exception {
+    CompatConfig config = CompatConfig.load();
+    assumeTrue(config.configured() && config.setupEnabled(), "Requires disposable repository setup");
+    checkOffline(config.nexus(), true);
+    checkOffline(config.nexusPlus(), false);
+  }
+
+  private static void checkOffline(Endpoint server, boolean nexus) throws Exception {
+    String name = "offline-" + UUID.randomUUID();
+    Endpoint hosted = server.withRepository(name);
+    Endpoint group = server.withRepository(name + "-group");
+    String api = nexus ? "/service/rest/v1/repositories" : "/internal/repositories";
+    String hostedApi = api + (nexus ? "/raw/hosted" : "");
+    String groupApi = api + (nexus ? "/raw/group" : "");
+    String hostedJson = nexus
+        ? """
+          {"name":"%s","online":%b,"storage":{"blobStoreName":"default","strictContentTypeValidation":false,
+           "writePolicy":"ALLOW"},"raw":{"contentDisposition":"ATTACHMENT"}}
+          """
+        : """
+          {"name":"%s","online":%b,"recipe":"raw-hosted","blobStoreName":"default","hosted":{"writePolicy":"ALLOW"}}
+          """;
+    String groupJson = nexus
+        ? """
+          {"name":"%s","online":%b,"storage":{"blobStoreName":"default","strictContentTypeValidation":false},
+           "group":{"memberNames":["%s"]},"raw":{"contentDisposition":"ATTACHMENT"}}
+          """
+        : """
+          {"name":"%s","online":%b,"recipe":"raw-group","blobStoreName":"default","group":{"memberNames":["%s"]}}
+          """;
+    String hostedBody = hostedJson.formatted(name, true);
+    byte[] original = "original".getBytes(StandardCharsets.UTF_8);
+    configure(server, "POST", hostedApi, hostedBody);
+    try {
+      assert2xx("seed hosted", put(hosted, "a.txt", original, "text/plain"));
+      configure(server, "POST", groupApi, groupJson.formatted(group.repository(), true, name));
+      try {
+        Exchange online = get(group, "a.txt");
+        assertEquals(200, online.status(), server.name());
+        assertArrayEquals(original, online.body(), server.name());
+        configure(server, "PUT", hostedApi + "/" + name, hostedJson.formatted(name, false));
+        assertEquals(503, get(hosted, "a.txt").status(), server.name());
+        assertEquals(503, head(hosted, "a.txt").status(), server.name());
+        assertEquals(503, put(hosted, "a.txt", new byte[] {42}, "text/plain").status(), server.name());
+        assertEquals(503, delete(hosted, "a.txt").status(), server.name());
+        Exchange viaGroup = get(group, "a.txt");
+        // Nexus 3.94 skips offline members. kkRepo follows Nexus 3.70.1 for group reads.
+        if (nexus && viaGroup.server().orElse("").contains("Nexus/3.94.")) {
+          assertEquals(404, viaGroup.status(), "Nexus 3.94 group with only an offline member");
+        } else {
+          assertEquals(200, viaGroup.status(), server.name());
+          assertArrayEquals(original, viaGroup.body(), server.name());
+        }
+        configure(server, "PUT", groupApi + "/" + group.repository(),
+            groupJson.formatted(group.repository(), false, name));
+        assertEquals(503, get(group, "a.txt").status(), server.name());
+      } finally {
+        assert2xx("remove group", send(server.raw(api + "/" + group.repository()).DELETE()));
+      }
+      configure(server, "PUT", hostedApi + "/" + name, hostedBody);
+      Exchange restored = get(hosted, "a.txt");
+      assertEquals(200, restored.status(), server.name());
+      assertArrayEquals(original, restored.body(), server.name());
+    } finally {
+      // A failed assertion may leave this temporary repository offline.
+      configure(server, "PUT", hostedApi + "/" + name, hostedBody);
+      delete(hosted, "a.txt");
+      assert2xx("remove hosted", send(server.raw(api + "/" + name).DELETE()));
+    }
+  }
+
+  private static void configure(Endpoint server, String method, String path, String json) throws Exception {
+    assert2xx(method + " " + path, send(server.raw(path).header("Content-Type", "application/json")
+        .method(method, HttpRequest.BodyPublishers.ofString(json))));
+  }
+
+  @Test
   void hostedProxyAndGroupRoundTripMatchNexusWhenConfigured() throws Exception {
     CompatConfig config = CompatConfig.load();
     assumeTrue(config.configured(),
@@ -88,6 +165,39 @@ class RawRepositoryBlackBoxCompatibilityTest {
       delete(config.nexusPlusHosted(), fixture.path());
       delete(config.nexusHosted(), fixture.indexPath());
       delete(config.nexusPlusHosted(), fixture.indexPath());
+    }
+  }
+
+  @Test
+  void offloadedRawDownloadMatchesNexusWhenConfigured() throws Exception {
+    CompatConfig config = CompatConfig.load();
+    var store = setting("compat.raw.offload.storeId", "COMPAT_RAW_OFFLOAD_STORE_ID");
+    assumeTrue(config.configured() && store.isPresent(),
+        "Configure matching Raw hosted repositories and the selected kkRepo File Blob Store ID");
+
+    Fixture fixture = Fixture.create();
+    String nonce = UUID.randomUUID().toString().replace("-", "");
+    try {
+      assert2xx("Nexus raw fixture", put(config.nexusHosted(), fixture.path(), fixture.body(), "text/plain"));
+      assert2xx("kkRepo raw fixture", put(config.nexusPlusHosted(), fixture.path(), fixture.body(), "text/plain"));
+
+      Exchange standard = get(config.nexusHosted(), fixture.path());
+      var offloaded = HTTP.send(config.nexusPlusHosted().request(fixture.path())
+          .header("X-KkRepo-Offload-Probe", nonce).GET().build(), HttpResponse.BodyHandlers.ofByteArray());
+      assertEquals(standard.status(), offloaded.statusCode());
+      assertArrayEquals(standard.body(), offloaded.body());
+      assertArrayEquals(fixture.body(), offloaded.body());
+      assertEquals(standard.contentLength(), offloaded.headers().firstValue("content-length"));
+      assertEquals(standard.contentDisposition().isPresent(),
+          offloaded.headers().firstValue("content-disposition").isPresent());
+      assertEquals(nonce + ":" + store.orElseThrow(),
+          offloaded.headers().firstValue("X-KkRepo-File-Served").orElseThrow());
+      assertTrue(offloaded.headers().firstValue("X-Accel-Redirect").isEmpty());
+      assertSameStatus("offload hosted HEAD",
+          head(config.nexusHosted(), fixture.path()), head(config.nexusPlusHosted(), fixture.path()));
+    } finally {
+      delete(config.nexusHosted(), fixture.path());
+      delete(config.nexusPlusHosted(), fixture.path());
     }
   }
 
@@ -311,6 +421,68 @@ class RawRepositoryBlackBoxCompatibilityTest {
     }
   }
 
+  @Test
+  void manuallyBlockedRawProxyServesCachedFilesWithoutContactingUpstream() throws Exception {
+    CompatConfig configured = CompatConfig.load();
+    assumeTrue(configured.configured() && Boolean.parseBoolean(
+        setting("compat.write.enabled", "COMPAT_WRITE_ENABLED").orElse("false")));
+    String host = setting("compat.raw.upstreamHost", "RAW_COMPAT_UPSTREAM_HOST")
+        .orElse("host.docker.internal");
+    var upstream = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("0.0.0.0", 0), 0);
+    byte[] bytes = "raw proxy manual block fixture\n".getBytes(StandardCharsets.UTF_8);
+    AtomicInteger requests = new AtomicInteger();
+    upstream.createContext("/", exchange -> {
+      try (exchange) {
+        requests.incrementAndGet();
+        exchange.getResponseHeaders().set("Content-Type", "text/plain");
+        exchange.sendResponseHeaders(200, bytes.length);
+        exchange.getResponseBody().write(bytes);
+      }
+    });
+    upstream.start();
+    String prefix = "raw-block-" + UUID.randomUUID().toString().substring(0, 8);
+    CompatConfig config = new CompatConfig(configured.nexus(), configured.nexusPlus(), true,
+        prefix + "-hosted", prefix + "-proxy", prefix + "-group",
+        "http://" + host + ":" + upstream.getAddress().getPort(), "cached.txt");
+    try (var access = allowDirectoryFixtureHost(config.nexus(), host)) {
+      ensureNexusRepositories(config);
+      ensureKkRepoRepositories(config);
+      for (Endpoint endpoint : List.of(config.nexusProxy(), config.nexusPlusProxy())) {
+        assertArrayEquals(bytes, get(endpoint, config.proxyProbePath()).body());
+      }
+      for (boolean blocked : List.of(true, false)) {
+        assert2xx("set blocked on Nexus raw proxy", send(config.nexusAdmin(
+            "/service/rest/v1/repositories/raw/proxy/" + config.proxyRepository())
+            .header("Content-Type", "application/json")
+            .PUT(HttpRequest.BodyPublishers.ofString("""
+                {"name":"%s","online":true,"storage":{"blobStoreName":"default","strictContentTypeValidation":true},
+                "proxy":{"remoteUrl":"%s","contentMaxAge":0,"metadataMaxAge":0},"negativeCache":{"enabled":true,"timeToLive":1440},
+                "httpClient":{"blocked":%s,"autoBlock":true},"raw":{"contentDisposition":"ATTACHMENT"}}
+                """.formatted(config.proxyRepository(), config.remoteUrl(), blocked)))));
+        assert2xx("set blocked on kkRepo raw proxy", send(config.nexusPlusInternal(
+            "/internal/repositories/" + config.proxyRepository())
+            .header("Content-Type", "application/json")
+            .PUT(HttpRequest.BodyPublishers.ofString("""
+                {"proxy":{"blockOutboundConnections":%s,"contentMaxAgeMinutes":0,"metadataMaxAgeMinutes":0}}
+                """.formatted(blocked)))));
+        int before = requests.get();
+        for (Endpoint endpoint : List.of(config.nexusProxy(), config.nexusPlusProxy())) {
+          assertArrayEquals(bytes, get(endpoint, config.proxyProbePath()).body());
+          Exchange miss = get(endpoint, "uncached.txt");
+          assertEquals(blocked ? 404 : 200, miss.status(), endpoint.name());
+        }
+        if (blocked) assertEquals(before, requests.get());
+        else assertTrue(requests.get() > before);
+      }
+    } finally {
+      upstream.stop(0);
+      for (String repo : List.of(config.groupRepository(), config.proxyRepository(), config.hostedRepository())) {
+        send(config.nexusAdmin("/service/rest/v1/repositories/" + repo).DELETE());
+        send(config.nexusPlusInternal("/internal/repositories/" + repo).DELETE());
+      }
+    }
+  }
+
   private static AutoCloseable allowDirectoryFixtureHost(Endpoint nexus, String host) throws Exception {
     String path = "/service/rest/v1/security/ssrf-protection";
     Exchange response = send(nexus.raw(path).GET());
@@ -366,7 +538,8 @@ class RawRepositoryBlackBoxCompatibilityTest {
         response.body(),
         response.headers().firstValue("content-type"),
         response.headers().firstValue("content-length"),
-        response.headers().firstValue("content-disposition"));
+        response.headers().firstValue("content-disposition"),
+        response.headers().firstValue("server"));
   }
 
   private static void assertBodyMatches(String label, Exchange reference, Exchange candidate, byte[] expected) {
@@ -463,7 +636,8 @@ class RawRepositoryBlackBoxCompatibilityTest {
       byte[] body,
       Optional<String> contentType,
       Optional<String> contentLength,
-      Optional<String> contentDisposition) {
+      Optional<String> contentDisposition,
+      Optional<String> server) {
     String bodyAsString() {
       return new String(body, StandardCharsets.UTF_8);
     }

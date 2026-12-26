@@ -59,6 +59,7 @@ class NexusRestClientTest {
     assertEquals(1, inventory.securityExport().apiKeys().size());
     assertEquals("NpmToken", inventory.securityExport().apiKeys().get(0).get("domain"));
     assertEquals("alice-token", inventory.securityExport().apiKeys().get(0).get("api_key"));
+    assertEquals(Map.of("count", 3, "users", List.of("carol", "dave")), inventory.securityExport().legacyUserTokens());
     assertEquals(1, inventory.securityExport().roles().size());
     assertEquals("nx-admin", inventory.securityExport().roles().get(0).get("id"));
     assertEquals(List.of(), inventory.securityExport().realmOrder());
@@ -158,6 +159,14 @@ class NexusRestClientTest {
     assertTrue(script.contains("metadataEngine.startsWith('DATASTORE')"));
     assertTrue(script.contains("container.lookup('org.sonatype.nexus.security.authc.apikey.ApiKeyLowLevelService')"));
     assertTrue(script.contains("'PubToken'"));
+    // Nexus Pro user tokens are exported with their owner's realm, to be reported (never imported).
+    assertTrue(script.contains("'User-Token-Realm'"));
+    // ...and without their secret: both exporters drop the raw value for that domain.
+    assertTrue(script.contains("'User-Token-Realm'.equalsIgnoreCase(String.valueOf(domain))"));
+    assertTrue(script.contains("'User-Token-Realm'.equalsIgnoreCase(String.valueOf(document.field('domain')))"));
+    assertTrue(script.contains("realmNames: realmNames"));
+    assertTrue(script.contains("equalsIgnoreCase('user_token')"));
+    assertTrue(script.contains("legacyUserTokens = [status: 'unreadable', table: table]"));
     assertTrue(script.contains("select distinct domain from api_key_v2 order by domain"));
     assertTrue(script.contains("loadClass('org.sonatype.nexus.orient.DatabaseInstance')"));
     assertTrue(script.contains("loadClass('org.sonatype.nexus.orient.DatabaseInstanceNames')"));
@@ -329,13 +338,15 @@ class NexusRestClientTest {
     assertTrue(script.contains("path: path,"));
     assertTrue(script.contains("nextAfterPath: repositoryRelativePath(lastPath)"));
     assertTrue(script.contains("where bucket = ? and name > ? order by name limit"));
+    // An unbounded first page sorts the whole OrientDB bucket instead of using asset_bucket_name_idx.
+    assertFalse(script.contains("where bucket = ? order by name limit"));
     assertTrue(script.contains("def changedSinceOrient = { asset ->"));
     assertTrue(script.contains("def changedSinceDatastore = { row ->"));
     assertTrue(script.contains("asset.field('blob_updated')"));
     assertTrue(script.contains("asset.field('blob_created')"));
     assertTrue(script.contains("blobUpdated == null && blobCreated == null"));
-    assertTrue(script.contains("def nextAfterPath = rows.isEmpty()"));
-    assertTrue(script.contains("complete: rows.size() < pageSize"));
+    assertTrue(script.contains("nextAfterPath = text(asset.field('name'))"));
+    assertTrue(script.contains("complete = batch.size() < pageSize"));
     assertFalse(script.contains("blob_updated >= ?"));
     assertFalse(script.contains("blob_created >= ?"));
     assertTrue(script.contains("def instantClass = jdkClass('java.time.Instant')"));
@@ -388,6 +399,36 @@ class NexusRestClientTest {
     assertTrue(accept.contains("application/vnd.docker.distribution.manifest.v2+json"));
     assertTrue(accept.contains("application/vnd.oci.image.manifest.v1+json"));
     assertEquals("*/*", NexusRestClient.repositoryAssetAccept("v2/team/app/blobs/sha256:abc"));
+  }
+
+  @Test
+  void readsSelectedDetailsConcurrentlyInSummaryOrderAndPropagatesErrors() throws Exception {
+    var fake = new FakeNexus(false);
+    var started = new java.util.concurrent.CountDownLatch(2);
+    var requests = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
+    try (var client = new NexusRestClient("http://source.example/", "admin", "secret", OBJECT_MAPPER, false, request -> {
+      String path = request.uri().getPath();
+      if (path.equals("/service/rest/v1/repositories")) {
+        return FakeNexus.json(200, List.of("first", "second", "skip", "broken").stream()
+            .map(name -> Map.of("name", name, "format", "raw", "type", "hosted")).toList());
+      }
+      if (path.startsWith("/service/rest/v1/repositories/raw/hosted/")) {
+        String name = path.substring(path.lastIndexOf('/') + 1);
+        requests.add(name);
+        if (name.equals("broken")) throw new IOException("source unavailable");
+        started.countDown();
+        if (!started.await(5, java.util.concurrent.TimeUnit.SECONDS)) throw new IOException("serial lookup");
+        return FakeNexus.json(200, Map.of("name", name));
+      }
+      return fake.send(request);
+    })) {
+      var inventory = client.readInventory(List.of("first", "second"));
+      assertEquals(java.util.Set.of("first", "second"), requests);
+      assertEquals("first", inventory.repositories().get(0).detail().get("name"));
+      assertEquals("second", inventory.repositories().get(1).detail().get("name"));
+      assertTrue(inventory.repositories().get(2).detail().isEmpty());
+      assertThrows(IOException.class, () -> client.readInventory());
+    }
   }
 
   private static NexusRestClient client(FakeNexus nexus) {
@@ -527,7 +568,8 @@ class NexusRestClientTest {
                 "primary_principal", "alice",
                 "principals", Map.of(
                     "primaryPrincipal", "alice",
-                    "realmNames", List.of("NexusAuthenticatingRealm"))))));
+                    "realmNames", List.of("NexusAuthenticatingRealm")))),
+            "legacyUserTokens", Map.of("count", 3, "users", List.of("carol", "dave"))));
         return json(200, Map.of("name", "password-export", "result", result));
       }
       if ("DELETE".equals(method) && path.startsWith("/service/rest/v1/script/")) {

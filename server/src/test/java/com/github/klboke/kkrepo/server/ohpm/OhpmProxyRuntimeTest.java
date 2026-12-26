@@ -11,15 +11,15 @@ import com.github.klboke.kkrepo.server.KkRepoApplication;
 import com.github.klboke.kkrepo.server.cache.NexusCacheType;
 import com.github.klboke.kkrepo.server.cache.NexusLikeCacheController;
 import com.github.klboke.kkrepo.server.docker.DockerBlobStore;
-import com.github.klboke.kkrepo.server.maven.BlobStorageRegistry;
-import com.github.klboke.kkrepo.server.maven.RepositoryRuntimeRegistry;
-import com.github.klboke.kkrepo.server.repositories.RepositoryCommands.CreateCommand;
-import com.github.klboke.kkrepo.server.repositories.RepositoryCommands.GroupSettings;
-import com.github.klboke.kkrepo.server.repositories.RepositoryCommands.HostedSettings;
-import com.github.klboke.kkrepo.server.repositories.RepositoryCommands.ProxySettings;
-import com.github.klboke.kkrepo.server.repositories.RepositoryCommands.UpdateCommand;
+import com.github.klboke.kkrepo.server.runtime.BlobStorageRegistry;
+import com.github.klboke.kkrepo.server.runtime.RepositoryRuntimeRegistry;
+import com.github.klboke.kkrepo.server.catalog.RepositoryCommands.CreateCommand;
+import com.github.klboke.kkrepo.server.catalog.RepositoryCommands.GroupSettings;
+import com.github.klboke.kkrepo.server.catalog.RepositoryCommands.HostedSettings;
+import com.github.klboke.kkrepo.server.catalog.RepositoryCommands.ProxySettings;
+import com.github.klboke.kkrepo.server.catalog.RepositoryCommands.UpdateCommand;
 import com.github.klboke.kkrepo.server.repositories.RepositoryService;
-import com.github.klboke.kkrepo.server.repositories.RepositoryValidationException;
+import com.github.klboke.kkrepo.server.runtime.RepositoryValidationException;
 import com.github.klboke.kkrepo.server.raw.RawHostedService;
 import com.github.klboke.kkrepo.server.security.SecurityManagementService;
 import com.github.klboke.kkrepo.server.security.SecurityPayloads.AdminBootstrapCommand;
@@ -49,13 +49,13 @@ import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
-import org.testcontainers.mysql.MySQLContainer;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 
+@ExtendWith(OhpmRuntimeDatabases.Resolver.class)
 class OhpmProxyRuntimeTest {
   private static final ObjectMapper JSON = new ObjectMapper();
   private static final String PACKAGE = "@scope/proxy-fixture";
@@ -64,21 +64,13 @@ class OhpmProxyRuntimeTest {
   @TempDir Path directory;
 
   @Test
-  void postgresProxyWorksAcrossReplicas() throws Exception {
-    try (var database = new PostgreSQLContainer("postgres:12")
-        .withDatabaseName("kkrepo").withUsername("kkrepo").withPassword("kkrepo")) {
-      database.start();
-      verify("postgresql", database.getJdbcUrl());
-    }
+  void postgresProxyWorksAcrossReplicas(OhpmRuntimeDatabases databases) throws Exception {
+    verify("postgresql", databases.postgres());
   }
 
   @Test
-  void mysqlProxyWorksAcrossReplicas() throws Exception {
-    try (var database = new MySQLContainer("mysql:8.0")
-        .withDatabaseName("kkrepo").withUsername("kkrepo").withPassword("kkrepo")) {
-      database.start();
-      verify("mysql", database.getJdbcUrl() + "?useSSL=false&allowPublicKeyRetrieval=true&connectionTimeZone=UTC");
-    }
+  void mysqlProxyWorksAcrossReplicas(OhpmRuntimeDatabases databases) throws Exception {
+    verify("mysql", databases.mysql());
   }
 
   private void verify(String databaseType, String jdbcUrl) throws Exception {

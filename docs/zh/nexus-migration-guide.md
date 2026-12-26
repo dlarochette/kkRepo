@@ -4,6 +4,15 @@
 
 kkrepo 兼容 Nexus 的 `/repository/<repo>/...` URL 布局、客户端协议行为和权限认证模型。迁移完成后，只需要把原 Nexus 域名指向 kkrepo，Maven、npm、PyPI、Go、Helm、Cargo/Rust、Dart/Pub、Composer/PHP、Terraform、Swift Package Registry、Ansible Galaxy、Conda、APT/Debian、Alpine/APK、R/CRAN、NuGet、RubyGems、Yum 等已被迁移流程覆盖的非 Docker 客户端配置不需要修改。Docker / OCI 使用 Registry HTTP API V2 的 `/v2/...` 路由；切换 Docker 客户端时需要保持仓库名和 connector/path-based routing 入口一致。
 
+## 复用 Nexus 的 Terraform 配置
+
+使用 `sonatype-nexus-community/sonatyperepo` 管理 Nexus 时，可以保留 Provider 和资源地址。
+[已验证的范围和示例](../../compat-test/nexus-management-mapping.md)基于 1.23.0 和 1.24.0。Terraform 负责管理配置，制品数据仍需单独迁移。
+
+1. 暂停自动执行 apply，安全备份状态文件。核对目标资源名称、存储类型、角色授权以及反向代理保留的响应头。按仓库格式预先建立对应的清理策略。修改策略绑定后，定时清理会暂停，需由管理员核对目标仓库后重新启用。
+2. 使用独立工作目录和本地状态，复制源端状态或导入目标端已有资源。将 Provider 指向 kkRepo，单独提供只写凭据。本地用户在 Nexus 接口中的来源为 `default`。
+3. 执行 `terraform plan -detailed-exitcode`。如果出现意外新增、替换或删除，先核对权限和配置差异。确认计划符合预期后再切换自动化任务。配置一致时退出码应为 0。
+
 ## 仓库数据范围与格式边界
 
 - **默认范围：** 仓库数据迁移默认扫描 hosted 仓库。如需迁移源端作为历史备份或回源缓存使用的 proxy 仓库，必须在迁移页面的 `Optional proxy repositories` 中显式填写仓库名。
@@ -151,6 +160,12 @@ PyPI 包迁移会登记项目和根 Simple 索引的重建任务；待队列处�
 - blob 真实数据迁移中断后，重新点击 `Sync packages` 继续迁移未完成部分。
 - 失败资产修复原因后，点击 `Retry failed` 重新入队，再执行 `Sync packages`。
 
+重复点击 `Sync packages` 会重新校验目标仓库并继续处理，已启用的任务无需重复写入开关。多个副本通过共享数据库分别领取资产。每项资产成功或最终失败时，资产状态和仓库计数在同一事务中更新。仓库队列处理完毕或失败资产重新入队时，系统会重新核对计数。
+
+元数据扫描按页保存游标和计数，在最后一页核对整个仓库。增量扫描时，一页里可能没有变更，扫描仍会继续推进。旧副本返回的页面不能覆盖已经推进的游标。
+
+下载中的资产每 100 秒续租一次。租约按数据库时间计算，最后一次续租后 5 分钟到期。实例中断后，若立即继续仍有资产显示处理中，请在租约到期后再点一次 `Sync packages`。若最后一次尝试的租约已到期，下一次扫描队列时会将该资产标记为失败，可通过 `Retry failed` 重新入队。
+
 迁移设计为可中断、可继续。续跑任务时，已完成的条目保持完成状态；新建任务会按上述规则刷新发现的 npm packument。
 
 ## 域名切换
@@ -166,6 +181,8 @@ PyPI 包迁移会登记项目和根 Simple 索引的重建任务；待队列处�
 从 Nexus 迁移到 kkrepo 前，源端 Nexus 需要允许通过 Script REST API 创建并执行临时 Groovy 脚本。
 
 kkrepo 迁移流程会在源 Nexus 端临时创建脚本，用于补偿 Nexus 普通 REST API 无法直接读取的数据，例如本地用户 password hash、API key 兼容信息，以及 hosted 仓库资产分页发现。脚本执行完成后，kkrepo 会尝试删除临时脚本。
+
+格式类 API key（npm、NuGet、RubyGems、Cargo、Pub 等）会被迁移。Nexus Repository Pro 的 user token（User Token Realm，商业授权功能）在当前版本不会迁移；preflight 和迁移报告会列出受影响的用户和 token 数量，并将迁移标记为未完成。如果源端存在 3.71 之前的 `user_token` 表但导出无法读取，token 数量会报告为未知（未验证），迁移同样标记为未完成。只检查 Nexus 所在 schema 中的该表。由于 Nexus 可能加密存储所有者，只有与源端用户匹配的所有者才会列出，其余所有者标记为未验证。切换后用户需要在 Browse 的 **My Token** 中生成新的 kkrepo user token。Pro token 的迁移另行跟踪。
 
 ### 适用范围
 

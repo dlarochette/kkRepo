@@ -11,7 +11,7 @@ or when explicitly enabled.
 
 ## Custom CA runtime checks
 
-`scripts/ci/check-custom-ca.py --jar server/target/kkrepo-server-1.4.0.jar` starts disposable
+`scripts/ci/check-custom-ca.py --jar server/target/kkrepo-server-1.8.1.jar` starts disposable
 PostgreSQL and HTTPS RustFS containers plus an HTTPS upstream signed by a second private CA.
 It verifies blob-store read/write/delete, hosted artifact upload/download, and an uncached proxy
 download with a combined PEM bundle, then restarts without the bundle and checks TLS rejection.
@@ -635,6 +635,20 @@ mvn -pl compat-test -am \
 Override the RPM fixture with `COMPAT_YUM_FIXTURE_URL` or `-Dcompat.yum.fixtureUrl=...` when the
 default EPEL fixture is unavailable.
 
+To check repeat Yum imports, use disposable endpoints with admin credentials, a `default`
+blob store, and scripting enabled on the Nexus reference. Set `YUM_MIGRATION_SOURCE_URL`
+if kkRepo reaches Nexus at a different URL from `NEXUS_COMPAT_BASE_URL`. The test creates
+temporary permissive Yum repositories on a reference that exports blob sizes and SHA-256.
+It imports two same-length versions of `maven-metadata.xml`, repeats the unchanged import,
+then replaces one target checksum. It expects 5, 5, 0 and 1 pending transfers respectively
+and verifies all four downloaded checksums against the XML after each import.
+
+```bash
+COMPAT_WRITE_ENABLED=true COMPAT_EXTENDED_SETUP_ENABLED=true COMPAT_YUM_MIGRATION_ENABLED=true \
+mvn -pl compat-test -am -Dsurefire.failIfNoSpecifiedTests=false \
+  -Dtest=NugetRubygemsYumRepositoryBlackBoxCompatibilityTest#repeatedYumMigrationRefreshesMavenMetadataChecksums test
+```
+
 ## Hosted Write Compatibility
 
 For release and snapshot deploy/delete behavior, run against the fixed Docker Nexus reference.
@@ -653,6 +667,9 @@ mvn -pl compat-test -am \
   -Dtest=MavenRepositoryBlackBoxCompatibilityTest#hostedReleaseDeployRoundTripMatchesNexusWhenConfigured+hostedSnapshotDeployRoundTripMatchesNexusWhenConfigured \
   test
 ```
+
+`hostedEncodedPlusRoundTripMatchesNexusWhenConfigured` uploads with `%2B` and downloads with `+`, then the
+reverse, and compares the bytes. It is part of the `write-smoke` and `nexus` suites.
 
 ## Live npm Hosted, Proxy, And Group Checks
 

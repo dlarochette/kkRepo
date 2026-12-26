@@ -1,5 +1,7 @@
 package com.github.klboke.kkrepo.server.raw;
 
+import com.github.klboke.kkrepo.server.runtime.RepositoryReadPolicy;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -9,8 +11,10 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -26,13 +30,18 @@ import com.github.klboke.kkrepo.persistence.jdbc.api.model.AssetRecord;
 import com.github.klboke.kkrepo.persistence.jdbc.api.model.ComponentRecord;
 import com.github.klboke.kkrepo.server.cache.AssetMetadataCache;
 import com.github.klboke.kkrepo.server.cache.CachedAssetMetadata;
-import com.github.klboke.kkrepo.server.maven.BlobStorageRegistry;
-import com.github.klboke.kkrepo.server.maven.HttpRemoteFetcher;
-import com.github.klboke.kkrepo.server.maven.MavenExceptions;
-import com.github.klboke.kkrepo.server.maven.MavenErrorAdvice;
-import com.github.klboke.kkrepo.server.maven.MavenResponse;
-import com.github.klboke.kkrepo.server.maven.ProxyNegativeCache;
-import com.github.klboke.kkrepo.server.maven.RepositoryRuntime;
+import com.github.klboke.kkrepo.server.cache.NexusCacheType;
+import com.github.klboke.kkrepo.server.cache.NexusLikeCacheController;
+import com.github.klboke.kkrepo.server.cache.NexusLikeCacheInfo;
+import com.github.klboke.kkrepo.server.cache.VersionWatermark;
+import com.github.klboke.kkrepo.server.runtime.BlobStorageRegistry;
+import com.github.klboke.kkrepo.server.runtime.proxy.HttpRemoteFetcher;
+import com.github.klboke.kkrepo.server.runtime.RepositoryExceptions;
+import com.github.klboke.kkrepo.server.routing.RepositoryErrorAdvice;
+import com.github.klboke.kkrepo.server.runtime.RepositoryResponse;
+import com.github.klboke.kkrepo.server.runtime.proxy.ProxyNegativeCache;
+import com.github.klboke.kkrepo.server.runtime.RepositoryRuntime;
+import com.github.klboke.kkrepo.server.runtime.proxy.RepositoryOutboundBlock.Blocked;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.io.IOException;
@@ -47,6 +56,38 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class RawProxyServiceTest {
+  @Test
+  void directoryFallbackDistinguishesAnAbsentIndexFromAnUnavailableOne() {
+    var repo = runtime(RepositoryType.PROXY, 10);
+    var service = spy(fixture().service);
+    doThrow(new RepositoryExceptions.NotFoundException("directory"))
+        .when(service).getAsset(repo, "docs/.", "docs/", true);
+    for (String path : List.of("docs/index.html", "docs/index.htm")) {
+      doThrow(new RepositoryExceptions.NotFoundException(path)).when(service).getAsset(repo, path, true);
+    }
+    assertThrows(RepositoryExceptions.NotFoundException.class, () -> service.get(repo, "docs/", true));
+    doThrow(new RepositoryExceptions.BadUpstreamException("offline"))
+        .when(service).getAsset(repo, "docs/index.html", true);
+    assertThrows(RepositoryExceptions.BadUpstreamException.class, () -> service.get(repo, "docs/", true));
+  }
+
+  @Test
+  void manualBlockReturnsStaleContentAndDoesNotNegativeCacheAMiss() throws Exception {
+    var fixture = fixture();
+    var runtime = runtime(RepositoryType.PROXY, 1);
+    var stale = snapshot(Instant.EPOCH);
+    when(fixture.cache.find(eq(runtime.id()), eq("file.txt"), any()))
+        .thenReturn(Optional.of(stale), Optional.empty());
+    when(fixture.fetcher.fetchWithBodyRetry(any(), eq("file.txt"), any())).thenThrow(new Blocked());
+    var cached = RepositoryResponse.noBody(200);
+    when(fixture.reader.serveSnapshot(stale, true, "file.txt", "ATTACHMENT")).thenReturn(cached);
+
+    assertSame(cached, fixture.service.getAsset(runtime, "file.txt", true));
+    assertThrows(RepositoryExceptions.NotFoundException.class,
+        () -> fixture.service.getAsset(runtime, "file.txt", true));
+    verify(fixture.negativeCache, never()).rememberNotFound(eq(runtime), eq("file.txt"), any());
+  }
+
   @ParameterizedTest
   @org.junit.jupiter.params.provider.CsvSource({
       "APT,pool/demo.deb,true", "APT,dists/stable/Release,false",
@@ -59,7 +100,7 @@ class RawProxyServiceTest {
       throws Exception {
     Fixture fixture = fixture();
     var repositories = mock(com.github.klboke.kkrepo.persistence.jdbc.api.RepositoryDao.class);
-    var policy = mock(com.github.klboke.kkrepo.server.securityscan.ArtifactDownloadPolicy.class);
+    var policy = mock(com.github.klboke.kkrepo.server.runtime.RepositoryReadPolicy.class);
     var streaming = new com.github.klboke.kkrepo.server.proxy.ProgressiveProxyService(
         repositories, fixture.assetDao, fixture.registry, policy, 1, 1000);
     org.springframework.test.util.ReflectionTestUtils.setField(fixture.service, "streaming", streaming);
@@ -69,7 +110,7 @@ class RawProxyServiceTest {
     var client = new org.springframework.mock.web.MockHttpServletRequest("GET", "/repository/proxy/" + path);
     org.springframework.web.context.request.RequestContextHolder.setRequestAttributes(
         new org.springframework.web.context.request.ServletRequestAttributes(client));
-    when(fixture.fetcher.fetchWithBodyRetry(any(), eq(path), any())).thenReturn(MavenResponse.noBody(200));
+    when(fixture.fetcher.fetchWithBodyRetry(any(), eq(path), any())).thenReturn(RepositoryResponse.noBody(200));
     try {
       fixture.service.getAssetFromUrl(runtime, path, "https://upstream.example.test/" + path, false);
       verify(policy, times(eligible ? 1 : 0)).allowsProgressiveRead(runtime.id());
@@ -86,7 +127,7 @@ class RawProxyServiceTest {
       throws Exception {
     Fixture fixture = fixture();
     var repositories = mock(com.github.klboke.kkrepo.persistence.jdbc.api.RepositoryDao.class);
-    var policy = mock(com.github.klboke.kkrepo.server.securityscan.ArtifactDownloadPolicy.class);
+    var policy = mock(com.github.klboke.kkrepo.server.runtime.RepositoryReadPolicy.class);
     var streaming = new com.github.klboke.kkrepo.server.proxy.ProgressiveProxyService(
         repositories, fixture.assetDao, fixture.registry, policy, 1, 1000);
     org.springframework.test.util.ReflectionTestUtils.setField(fixture.service, "streaming", streaming);
@@ -96,7 +137,7 @@ class RawProxyServiceTest {
     var client = new org.springframework.mock.web.MockHttpServletRequest("GET", "/repository/proxy/archive.zip");
     org.springframework.web.context.request.RequestContextHolder.setRequestAttributes(
         new org.springframework.web.context.request.ServletRequestAttributes(client));
-    MavenResponse persisted = MavenResponse.noBody(200);
+    RepositoryResponse persisted = RepositoryResponse.noBody(200);
     when(fixture.fetcher.fetchWithBodyRetry(any(), eq("archive.zip"), any())).thenReturn(persisted);
     try {
       assertSame(persisted, fixture.service.getAssetFromUrl(runtime, "archive.zip",
@@ -122,7 +163,7 @@ class RawProxyServiceTest {
     CachedAssetMetadata cached = snapshot(Instant.now());
     RawAssetWriter.Stored stored = new RawAssetWriter.Stored(
         cached.toAssetRecord(), cached.toBlobRecord(), null, true, null);
-    MavenResponse expected = MavenResponse.noBody(200);
+    RepositoryResponse expected = RepositoryResponse.noBody(200);
     when(fixture.reader.serve(stored.asset(), true, path, "ATTACHMENT")).thenReturn(expected);
     when(fixture.writer.write(eq(runtime), eq(storage), eq(1L), eq(path), any(),
         eq("text/html"), any(), eq("proxy"), isNull(), eq(true))).thenReturn(stored);
@@ -147,7 +188,7 @@ class RawProxyServiceTest {
     Fixture fixture = fixture();
     RepositoryRuntime runtime = runtime(RepositoryType.PROXY, 60, 1);
     CachedAssetMetadata cached = snapshot(Instant.now().minusSeconds(300));
-    MavenResponse expected = MavenResponse.noBody(200);
+    RepositoryResponse expected = RepositoryResponse.noBody(200);
     when(fixture.cache.find(eq(runtime.id()), eq("docs/."), any())).thenReturn(Optional.of(cached));
     when(fixture.reader.serveSnapshot(cached, false, "docs/.", "ATTACHMENT")).thenReturn(expected);
 
@@ -161,7 +202,7 @@ class RawProxyServiceTest {
     Fixture fixture = fixture();
     RepositoryRuntime runtime = runtime(RepositoryType.PROXY, 60);
     CachedAssetMetadata cached = snapshot(Instant.now());
-    MavenResponse expected = MavenResponse.noBody(200);
+    RepositoryResponse expected = RepositoryResponse.noBody(200);
     when(fixture.cache.find(eq(runtime.id()), eq("docs/index.html"), any())).thenReturn(Optional.of(cached));
     when(fixture.reader.serveSnapshot(cached, false, "docs/index.html", "ATTACHMENT")).thenReturn(expected);
     doAnswer(call -> {
@@ -182,7 +223,7 @@ class RawProxyServiceTest {
       return handler.handle(new HttpRemoteFetcher.Result(503, Map.of(), InputStream.nullInputStream()));
     }).when(fixture.fetcher).fetchWithBodyRetry(any(), eq("docs/."), any());
 
-    assertThrows(MavenExceptions.BadUpstreamException.class,
+    assertThrows(RepositoryExceptions.BadUpstreamException.class,
         () -> fixture.service.get(runtime, "docs/", false));
     verify(fixture.cache, never()).find(eq(runtime.id()), eq("docs/index.html"), any());
   }
@@ -228,7 +269,7 @@ class RawProxyServiceTest {
     Fixture fixture = fixture();
     RepositoryRuntime runtime = runtime(RepositoryType.PROXY, 60);
     CachedAssetMetadata cached = snapshot(Instant.now().plusSeconds(60));
-    MavenResponse expected = MavenResponse.noBody(200);
+    RepositoryResponse expected = RepositoryResponse.noBody(200);
     when(fixture.cache.find(eq(runtime.id()), eq("file.txt"), any()))
         .thenReturn(Optional.of(cached));
     when(fixture.reader.serveSnapshot(cached, false, "file.txt", "ATTACHMENT"))
@@ -241,6 +282,54 @@ class RawProxyServiceTest {
   }
 
   @Test
+  void a304RenewsAnImmortalRawAssetUnderTheInvalidatedGeneration() throws Exception {
+    var fixture = fixture();
+    var runtime = runtime(RepositoryType.PROXY, -1);
+    var watermark = mock(VersionWatermark.class);
+    when(watermark.current("repo:" + runtime.id() + ":CONTENT")).thenReturn(7L);
+    fixture.service.setTokens(new NexusLikeCacheController(watermark, 1));
+    var cached = snapshot(Instant.now());
+    when(fixture.cache.find(eq(runtime.id()), eq("file.txt"), any())).thenReturn(Optional.of(cached));
+    doAnswer(invocation -> {
+      HttpRemoteFetcher.ResultHandler<?> handler = invocation.getArgument(2);
+      return handler.handle(new HttpRemoteFetcher.Result(304, Map.of(), InputStream.nullInputStream()));
+    }).when(fixture.fetcher).fetchWithBodyRetry(any(), eq("file.txt"), any());
+    fixture.service.get(runtime, "file.txt", false);
+    var attributes = org.mockito.ArgumentCaptor.<Map<String, Object>>captor();
+    verify(fixture.assetDao).touchAssetLastUpdatedAndAttributes(eq(cached.assetId()), any(), attributes.capture());
+    verify(fixture.cache).touchVerified(eq(runtime.id()), eq("file.txt"), any(), eq(attributes.getValue()));
+    var info = NexusLikeCacheInfo.fromAttributes(attributes.getValue()).orElseThrow();
+    assertEquals("7", info.cacheToken());
+    assertEquals(NexusCacheType.CONTENT, info.type());
+    var verified = cached.withLastUpdatedAtAndAttributes(info.lastVerified(), attributes.getValue());
+    when(fixture.cache.find(eq(runtime.id()), eq("file.txt"), any())).thenReturn(Optional.of(verified));
+    fixture.service.get(runtime, "file.txt", false);
+    verify(fixture.fetcher, times(1)).fetchWithBodyRetry(any(), eq("file.txt"), any());
+  }
+
+  @Test
+  void aDelayed404RetainsTheGenerationFromBeforeTheUpstreamRequest() throws Exception {
+    var fixture = fixture();
+    var runtime = runtime(RepositoryType.PROXY, -1);
+    var watermark = mock(VersionWatermark.class);
+    String key = "repo:" + runtime.id() + ":CONTENT";
+    when(watermark.current(key)).thenReturn(7L);
+    var tokens = new NexusLikeCacheController(watermark, 60);
+    fixture.service.setTokens(tokens);
+    doAnswer(invocation -> {
+      when(watermark.current(key)).thenReturn(8L);
+      tokens.invalidate(runtime.id(), NexusCacheType.CONTENT);
+      assertEquals("8", tokens.currentContentToken(runtime.id()));
+      HttpRemoteFetcher.ResultHandler<?> handler = invocation.getArgument(2);
+      return handler.handle(new HttpRemoteFetcher.Result(404, Map.of(), InputStream.nullInputStream()));
+    }).when(fixture.fetcher).fetchWithBodyRetry(any(), eq("missing.txt"), any());
+
+    assertThrows(RepositoryExceptions.NotFoundException.class,
+        () -> fixture.service.get(runtime, "missing.txt", false));
+    verify(fixture.negativeCache).rememberNotFound(runtime, "missing.txt", "7");
+  }
+
+  @Test
   void honorsNegativeCacheBeforeCheckingCircuitBreaker() {
     Fixture fixture = fixture();
     RepositoryRuntime runtime = runtime(RepositoryType.PROXY, 60);
@@ -248,7 +337,7 @@ class RawProxyServiceTest {
         .thenReturn(Optional.empty());
     when(fixture.negativeCache.isNotFoundCached(runtime, "missing.txt")).thenReturn(true);
 
-    assertThrows(MavenExceptions.MavenNotFoundException.class,
+    assertThrows(RepositoryExceptions.NotFoundException.class,
         () -> fixture.service.getAsset(runtime, "missing.txt", false));
 
     verify(fixture.proxyStateDao, never()).isBlocked(eq(runtime.id()), any());
@@ -259,7 +348,7 @@ class RawProxyServiceTest {
     Fixture fixture = fixture();
     RepositoryRuntime runtime = runtime(RepositoryType.PROXY, 1);
     CachedAssetMetadata cached = snapshot(Instant.EPOCH);
-    MavenResponse expected = MavenResponse.noBody(200);
+    RepositoryResponse expected = RepositoryResponse.noBody(200);
     when(fixture.cache.find(eq(runtime.id()), eq("file.txt"), any()))
         .thenReturn(Optional.of(cached));
     when(fixture.proxyStateDao.isBlocked(eq(runtime.id()), any())).thenReturn(true);
@@ -274,7 +363,7 @@ class RawProxyServiceTest {
     Fixture fixture = fixture();
     RepositoryRuntime runtime = runtime(RepositoryType.PROXY, 60, 1);
     CachedAssetMetadata cached = snapshot(Instant.now().minusSeconds(5 * 60));
-    MavenResponse expected = MavenResponse.noBody(200);
+    RepositoryResponse expected = RepositoryResponse.noBody(200);
     when(fixture.cache.find(eq(runtime.id()), eq("versions.json"), any()))
         .thenReturn(Optional.of(cached));
     when(fixture.proxyStateDao.isBlocked(eq(runtime.id()), any())).thenReturn(true);
@@ -292,7 +381,7 @@ class RawProxyServiceTest {
     Fixture fixture = fixture();
     RepositoryRuntime runtime = runtime(RepositoryType.PROXY, 1, 60);
     CachedAssetMetadata cached = snapshot(Instant.now().minusSeconds(5 * 60));
-    MavenResponse expected = MavenResponse.noBody(200);
+    RepositoryResponse expected = RepositoryResponse.noBody(200);
     when(fixture.cache.find(eq(runtime.id()), eq("provider.zip"), any()))
         .thenReturn(Optional.of(cached));
     when(fixture.reader.serveSnapshot(cached, false, "provider.zip", "ATTACHMENT"))
@@ -331,7 +420,7 @@ class RawProxyServiceTest {
         Instant.EPOCH, Instant.EPOCH, Map.of());
     RawAssetWriter.Stored stored = new RawAssetWriter.Stored(
         storedAsset, storedBlob, null, true, null);
-    MavenResponse expected = MavenResponse.noBody(200);
+    RepositoryResponse expected = RepositoryResponse.noBody(200);
     when(fixture.reader.serve(storedAsset, true, path, "ATTACHMENT"))
         .thenReturn(expected);
     when(fixture.writer.writeUnindexed(
@@ -379,7 +468,7 @@ class RawProxyServiceTest {
         "application/octet-stream", "proxy", "upstream", Instant.EPOCH, Instant.EPOCH,
         Map.of());
     RawAssetWriter.Stored stored = new RawAssetWriter.Stored(asset, blob, null, true, null);
-    MavenResponse expected = MavenResponse.noBody(200);
+    RepositoryResponse expected = RepositoryResponse.noBody(200);
     when(fixture.reader.serve(asset, true, asset.path(), "ATTACHMENT")).thenReturn(expected);
     when(fixture.writer.writeUnindexed(
         eq(runtime), eq(storage), eq(1L), eq(asset.path()), any(),
@@ -457,7 +546,7 @@ class RawProxyServiceTest {
         .thenReturn(Optional.empty());
     when(fixture.proxyStateDao.isBlocked(eq(runtime.id()), any())).thenReturn(true);
 
-    assertThrows(MavenExceptions.BadUpstreamException.class,
+    assertThrows(RepositoryExceptions.BadUpstreamException.class,
         () -> fixture.service.getAssetFromUrl(
             runtime, "file.txt", "https://cdn.example.test/file.txt", false));
   }
@@ -470,11 +559,11 @@ class RawProxyServiceTest {
     String path = "v3-flatcontainer/demo/1.0.0/demo.1.0.0.nupkg";
     String signed = "https://upstream.example.test/flat2/demo.nupkg?token=private-secret";
     for (boolean discovered : List.of(true, false)) {
-      var error = assertThrows(MavenExceptions.BadUpstreamException.class, () -> {
+      var error = assertThrows(RepositoryExceptions.BadUpstreamException.class, () -> {
         if (discovered) fixture.service.getAssetFromUrl(runtime, path, signed, false);
         else fixture.service.getAsset(runtime, path, false);
       });
-      var response = new MavenErrorAdvice().upstream(error);
+      var response = new RepositoryErrorAdvice().upstream(error);
       assertEquals(502, response.getStatusCode().value());
       assertEquals("Upstream temporarily blocked", response.getBody().get("message"));
     }
@@ -487,7 +576,7 @@ class RawProxyServiceTest {
       HttpRemoteFetcher.ResultHandler<?> handler = invocation.getArgument(2);
       return handler.handle(new HttpRemoteFetcher.Result(401, Map.of(), new ByteArrayInputStream(new byte[0])));
     }).when(fixture.fetcher).fetchWithBodyRetry(any(), any(String.class), any());
-    var error = assertThrows(MavenExceptions.UpstreamUnauthorizedException.class,
+    var error = assertThrows(RepositoryExceptions.UpstreamUnauthorizedException.class,
         () -> fixture.service.getMetadataFromUrlHidden(new RepositoryRuntime(
             10L, "conan-proxy", RepositoryFormat.CONAN, RepositoryType.PROXY, "conan-proxy",
             true, 1L, null, null, null, true, "https://repo.example", 1440, 60, true, null, List.of()),
@@ -504,9 +593,9 @@ class RawProxyServiceTest {
     String signed = "https://upstream.example.test/flat2/demo.nupkg?token=private-secret";
     when(fixture.fetcher.fetchWithBodyRetry(any(), eq(path), any()))
         .thenThrow(new IOException("Too many redirects fetching " + signed));
-    var error = assertThrows(MavenExceptions.BadUpstreamException.class,
+    var error = assertThrows(RepositoryExceptions.BadUpstreamException.class,
         () -> fixture.service.getAssetFromUrl(runtime, path, signed, false));
-    var response = new MavenErrorAdvice().upstream(error);
+    var response = new RepositoryErrorAdvice().upstream(error);
     assertEquals(502, response.getStatusCode().value());
     assertEquals("Upstream IO error: IOException", response.getBody().get("message"));
   }
@@ -521,9 +610,9 @@ class RawProxyServiceTest {
         CachedAssetMetadata cached = snapshot(updatedAt, Map.of(RawProxyService.REMOTE_SOURCE_FINGERPRINT, legacy));
         when(fixture.cache.find(eq(runtime.id()), eq(path), any())).thenReturn(Optional.of(cached));
         when(fixture.proxyStateDao.isBlocked(eq(runtime.id()), any())).thenReturn(true);
-        MavenResponse expected = MavenResponse.noBody(200);
+        RepositoryResponse expected = RepositoryResponse.noBody(200);
         when(fixture.reader.serveSnapshot(cached, true, path, "ATTACHMENT")).thenReturn(expected);
-        MavenResponse actual = path.startsWith("_nuget/")
+        RepositoryResponse actual = path.startsWith("_nuget/")
             ? fixture.service.getMetadataFromUrlHidden(runtime, path, runtime.proxyRemoteUrl(), true)
             : fixture.service.getAssetFromUrl(runtime, path, "https://upstream.example.test/flat2/demo.nupkg", true);
         assertSame(expected, actual);
@@ -543,7 +632,7 @@ class RawProxyServiceTest {
         Fixture fixture = fixture();
         CachedAssetMetadata cached = snapshot(updatedAt, Map.of(RawProxyService.REMOTE_SOURCE_FINGERPRINT, legacy));
         when(fixture.cache.find(eq(runtime.id()), eq(path), any())).thenReturn(Optional.of(cached));
-        MavenResponse fallback = MavenResponse.noBody(200);
+        RepositoryResponse fallback = RepositoryResponse.noBody(200);
         when(fixture.reader.serveSnapshot(cached, true, path, "ATTACHMENT")).thenReturn(fallback);
         doAnswer(invocation -> {
           HttpRemoteFetcher.ResultHandler<?> handler = invocation.getArgument(2);
@@ -552,7 +641,7 @@ class RawProxyServiceTest {
         if (status == 503) {
           assertSame(fallback, fixture.service.getAssetFromUrl(runtime, path, url, true));
         } else {
-          assertThrows(MavenExceptions.MavenNotFoundException.class,
+          assertThrows(RepositoryExceptions.NotFoundException.class,
               () -> fixture.service.getAssetFromUrl(runtime, path, url, true));
           verify(fixture.reader, never()).serveSnapshot(cached, true, path, "ATTACHMENT");
         }
@@ -571,7 +660,7 @@ class RawProxyServiceTest {
     CachedAssetMetadata cached = snapshot(Instant.now(), Map.of(RawProxyService.REMOTE_SOURCE_FINGERPRINT, legacy));
     when(fixture.cache.find(eq(runtime.id()), eq(path), any())).thenReturn(Optional.of(cached));
     when(fixture.proxyStateDao.isBlocked(eq(runtime.id()), any())).thenReturn(true);
-    assertThrows(MavenExceptions.BadUpstreamException.class,
+    assertThrows(RepositoryExceptions.BadUpstreamException.class,
         () -> fixture.service.getAssetFromUrl(runtime, path, "https://upstream.example.test/flat2/demo.nupkg", false));
     verify(fixture.reader, never()).serveSnapshot(cached, false, path, "ATTACHMENT");
   }
@@ -585,14 +674,14 @@ class RawProxyServiceTest {
     CachedAssetMetadata cached = snapshot(Instant.now(), Map.of(
         RawProxyService.REMOTE_SOURCE_FINGERPRINT, RawProxyService.remoteSourceFingerprint(runtime, url)));
     when(fixture.cache.find(eq(runtime.id()), eq(path), any())).thenReturn(Optional.of(cached));
-    MavenResponse expected = MavenResponse.noBody(200);
+    RepositoryResponse expected = RepositoryResponse.noBody(200);
     when(fixture.reader.serveSnapshot(cached, true, path, "ATTACHMENT")).thenReturn(expected);
     assertSame(expected, fixture.service.getAssetFromUrl(runtime, path, url, true));
     when(fixture.proxyStateDao.isBlocked(eq(runtime.id()), any())).thenReturn(true);
     for (String changed : List.of(url.replace("variant=fips", "variant=standard"),
         url.replace("sig=first", "sig=rotated"), url.replace("/flat2/", "/new-flat2/"),
         url.replace("tenant=feed", "tenant=other"))) {
-      assertThrows(MavenExceptions.BadUpstreamException.class,
+      assertThrows(RepositoryExceptions.BadUpstreamException.class,
           () -> fixture.service.getAssetFromUrl(runtime, path, changed, true));
     }
     verify(fixture.fetcher, never()).fetchWithBodyRetry(any(), any(), any());
@@ -618,7 +707,7 @@ class RawProxyServiceTest {
             return handler.handle(new HttpRemoteFetcher.Result(503, Map.of(), InputStream.nullInputStream()));
           }).when(fixture.fetcher).fetchWithBodyRetry(any(), eq(path), any());
         }
-        assertThrows(MavenExceptions.BadUpstreamException.class,
+        assertThrows(RepositoryExceptions.BadUpstreamException.class,
             () -> fixture.service.getAssetFromUrl(runtime, path, url, true));
         verify(fixture.reader, never()).serveSnapshot(any(), eq(true), eq(path), any());
       }
@@ -645,7 +734,7 @@ class RawProxyServiceTest {
         RawAssetWriter.Stored stored = new RawAssetWriter.Stored(content.toAssetRecord(), content.toBlobRecord(), null, true, null);
         when(fixture.writer.write(eq(runtime), eq(storage), eq(1L), eq(path), any(), any(), any(), eq("proxy"), isNull(), eq(true)))
             .thenReturn(stored);
-        when(fixture.reader.serve(stored.asset(), true, path, "ATTACHMENT")).thenReturn(MavenResponse.noBody(200));
+        when(fixture.reader.serve(stored.asset(), true, path, "ATTACHMENT")).thenReturn(RepositoryResponse.noBody(200));
         doAnswer(invocation -> {
           HttpRemoteFetcher.Request request = invocation.getArgument(0);
           assertEquals(null, request.etag());
@@ -656,7 +745,7 @@ class RawProxyServiceTest {
               Map.of("Content-Type", "application/zip", "ETag", "same-etag"),
               new ByteArrayInputStream(new byte[] {4, 3, 2, 1})));
         }).when(fixture.fetcher).fetchWithBodyRetry(any(), eq(path), any());
-        MavenResponse response = discovered ? fixture.service.getAssetFromUrl(runtime, path, url, true)
+        RepositoryResponse response = discovered ? fixture.service.getAssetFromUrl(runtime, path, url, true)
             : fixture.service.getAsset(runtime, path, true);
         assertEquals(200, response.status());
         verify(fixture.writer).write(eq(runtime), eq(storage), eq(1L), eq(path), any(), eq("application/zip"),
@@ -701,7 +790,7 @@ class RawProxyServiceTest {
       Fixture fixture = fixture();
       CachedAssetMetadata cached = snapshot(Instant.EPOCH, Map.of(RawProxyService.REMOTE_SOURCE_FINGERPRINT, fingerprint));
       when(fixture.cache.find(eq(runtime.id()), eq(path), any())).thenReturn(Optional.of(cached));
-      MavenResponse expected = MavenResponse.noBody(200);
+      RepositoryResponse expected = RepositoryResponse.noBody(200);
       when(fixture.reader.serveSnapshot(cached, true, path, "ATTACHMENT")).thenReturn(expected);
       assertEquals(fingerprint.equals(legacy) ? Optional.of(expected) : Optional.empty(),
           fixture.service.getLegacyNugetAsset(runtime, path, true));
@@ -722,23 +811,23 @@ class RawProxyServiceTest {
     RawAssetWriter.Stored stored = new RawAssetWriter.Stored(content.toAssetRecord(), content.toBlobRecord(), null, true, null);
     when(fixture.writer.write(eq(runtime), eq(storage), eq(1L), eq(path), any(), any(), any(), eq("proxy"), isNull(), eq(true)))
         .thenReturn(stored);
-    when(fixture.reader.serve(stored.asset(), true, path, "ATTACHMENT")).thenReturn(MavenResponse.noBody(200));
+    when(fixture.reader.serve(stored.asset(), true, path, "ATTACHMENT")).thenReturn(RepositoryResponse.noBody(200));
     var misses = new HashSet<String>();
     when(fixture.negativeCache.isNotFoundCached(eq(runtime), any(String.class)))
         .thenAnswer(invocation -> misses.contains(invocation.getArgument(1)));
     doAnswer(invocation -> { misses.add(invocation.getArgument(1)); return null; })
-        .when(fixture.negativeCache).rememberNotFound(eq(runtime), any(String.class));
+        .when(fixture.negativeCache).rememberNotFound(eq(runtime), any(String.class), any());
     doAnswer(invocation -> {
       HttpRemoteFetcher.Request request = invocation.getArgument(0);
       HttpRemoteFetcher.ResultHandler<?> handler = invocation.getArgument(2);
       return handler.handle(new HttpRemoteFetcher.Result(request.url().endsWith("expired") ? 404 : 200,
           Map.of("Content-Type", "application/zip"), InputStream.nullInputStream()));
     }).when(fixture.fetcher).fetchWithBodyRetry(any(), eq(path), any());
-    assertThrows(MavenExceptions.MavenNotFoundException.class,
+    assertThrows(RepositoryExceptions.NotFoundException.class,
         () -> fixture.service.getAssetFromUrl(runtime, path, stable + "?sig=expired", true));
     assertEquals(200, fixture.service.getAssetFromUrl(runtime, path, stable + "?sig=valid", true).status());
     verify(fixture.fetcher, times(2)).fetchWithBodyRetry(any(), eq(path), any());
-    assertThrows(MavenExceptions.MavenNotFoundException.class,
+    assertThrows(RepositoryExceptions.NotFoundException.class,
         () -> fixture.service.getAssetFromUrl(runtime, path, stable + "?sig=expired", true));
     verify(fixture.fetcher, times(2)).fetchWithBodyRetry(any(), eq(path), any());
     assertEquals(1, misses.size());
@@ -763,7 +852,7 @@ class RawProxyServiceTest {
       return handler.handle(new HttpRemoteFetcher.Result(404, Map.of(), InputStream.nullInputStream()));
     }).when(fixture.fetcher).fetchWithBodyRetry(any(), eq(path), any());
 
-    assertThrows(MavenExceptions.MavenNotFoundException.class,
+    assertThrows(RepositoryExceptions.NotFoundException.class,
         () -> fixture.service.getAssetFromUrl(runtime, path, replacement, false));
     verify(fixture.reader, never()).serveSnapshot(cached, false, path, "ATTACHMENT");
   }
@@ -779,14 +868,14 @@ class RawProxyServiceTest {
     when(fixture.negativeCache.isNotFoundCached(eq(runtime), any(String.class)))
         .thenAnswer(invocation -> misses.contains(invocation.getArgument(1)));
     doAnswer(invocation -> { misses.add(invocation.getArgument(1)); return null; })
-        .when(fixture.negativeCache).rememberNotFound(eq(runtime), any(String.class));
+        .when(fixture.negativeCache).rememberNotFound(eq(runtime), any(String.class), any());
     doAnswer(invocation -> {
       HttpRemoteFetcher.ResultHandler<?> handler = invocation.getArgument(2);
       return handler.handle(new HttpRemoteFetcher.Result(404, Map.of(), InputStream.nullInputStream()));
     }).when(fixture.fetcher).fetchWithBodyRetry(any(), eq(path), any());
 
     for (String url : List.of(first, first, second, second)) {
-      assertThrows(MavenExceptions.MavenNotFoundException.class,
+      assertThrows(RepositoryExceptions.NotFoundException.class,
           () -> fixture.service.getAssetFromUrl(runtime, path, url, false));
     }
     verify(fixture.fetcher, times(2)).fetchWithBodyRetry(any(), eq(path), any());
@@ -810,8 +899,8 @@ class RawProxyServiceTest {
     var current = new java.util.concurrent.atomic.AtomicReference<>(bad);
     when(fixture.cache.find(eq(runtime.id()), eq(path), any())).thenAnswer(call -> Optional.of(current.get()));
     when(fixture.reader.serveSnapshot(eq(bad), eq(false), eq(path), any())).thenAnswer(call ->
-        MavenResponse.ok(new ByteArrayInputStream("broken".getBytes()), 6, "application/json", null, null));
-    MavenResponse expected = MavenResponse.noBody(200);
+        RepositoryResponse.ok(new ByteArrayInputStream("broken".getBytes()), 6, "application/json", null, null));
+    RepositoryResponse expected = RepositoryResponse.noBody(200);
     when(fixture.reader.serveSnapshot(any(), eq(true), eq(path), any())).thenReturn(expected);
     BlobStorage storage = mock(BlobStorage.class);
     when(fixture.registry.forBlobStoreId(1L)).thenReturn(storage);
@@ -838,11 +927,11 @@ class RawProxyServiceTest {
     java.util.function.UnaryOperator<InputStream> validator = body -> {
       try (body) {
         byte[] bytes = body.readAllBytes();
-        if (!new String(bytes).equals("valid")) throw new MavenExceptions.BadUpstreamException("Invalid metadata");
+        if (!new String(bytes).equals("valid")) throw new RepositoryExceptions.BadUpstreamException("Invalid metadata");
         return new ByteArrayInputStream(bytes);
-      } catch (IOException e) { throw new MavenExceptions.BadUpstreamException("Invalid metadata"); }
+      } catch (IOException e) { throw new RepositoryExceptions.BadUpstreamException("Invalid metadata"); }
     };
-    assertThrows(MavenExceptions.BadUpstreamException.class,
+    assertThrows(RepositoryExceptions.BadUpstreamException.class,
         () -> fixture.service.getMetadataFromUrlHidden(runtime, path, url, true, "test-index-v1", validator));
     verify(fixture.writer, never()).writeHidden(any(), any(), eq(1L), any(), any(), any(), any(), any(), any(), eq(true));
     assertSame(expected, fixture.service.getMetadataFromUrlHidden(runtime, path, url, true, "test-index-v1", validator));
@@ -861,7 +950,7 @@ class RawProxyServiceTest {
     when(fixture.cache.find(eq(runtime.id()), eq(path), any())).thenReturn(Optional.of(cached));
     byte[] bytes = "{\"resources\":[]}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
     when(fixture.reader.serveSnapshot(cached, false, path, "ATTACHMENT")).thenAnswer(call ->
-        MavenResponse.ok(new ByteArrayInputStream(bytes), bytes.length, "application/json", null, null));
+        RepositoryResponse.ok(new ByteArrayInputStream(bytes), bytes.length, "application/json", null, null));
     var validations = new java.util.concurrent.atomic.AtomicInteger();
     try (InputStream result = fixture.service.getMetadataFromUrlHidden(runtime, path, runtime.proxyRemoteUrl(), false,
         "test-index-v1", body -> {
@@ -889,14 +978,14 @@ class RawProxyServiceTest {
         RawProxyService.REMOTE_SOURCE_FINGERPRINT, RawProxyService.remoteSourceFingerprint(runtime, runtime.proxyRemoteUrl()),
         "metadataValidation", "test-index-v1"));
     when(fixture.cache.find(eq(runtime.id()), eq(path), any())).thenReturn(Optional.of(cached));
-    MavenResponse expected = MavenResponse.noBody(200);
+    RepositoryResponse expected = RepositoryResponse.noBody(200);
     when(fixture.reader.serveSnapshot(cached, true, path, "ATTACHMENT")).thenReturn(expected);
     doAnswer(call -> {
       HttpRemoteFetcher.ResultHandler<?> handler = call.getArgument(2);
       return handler.handle(new HttpRemoteFetcher.Result(200, Map.of(), InputStream.nullInputStream()));
     }).when(fixture.fetcher).fetchWithBodyRetry(any(), eq(path), any());
     assertSame(expected, fixture.service.getMetadataFromUrlHidden(runtime, path, runtime.proxyRemoteUrl(), true,
-        "test-index-v1", body -> { throw new MavenExceptions.BadUpstreamException("Invalid metadata"); }));
+        "test-index-v1", body -> { throw new RepositoryExceptions.BadUpstreamException("Invalid metadata"); }));
     verify(fixture.writer, never()).writeHidden(any(), any(), eq(1L), any(), any(), any(), any(), any(), any(), eq(true));
     verify(fixture.assetDao, never()).touchAssetLastUpdated(eq(cached.assetId()), any());
     verify(fixture.proxyStateDao, never()).recordSuccess(eq(runtime.id()), any());
@@ -912,7 +1001,7 @@ class RawProxyServiceTest {
           RawProxyService.REMOTE_SOURCE_FINGERPRINT, RawProxyService.remoteSourceFingerprint(runtime, runtime.proxyRemoteUrl()),
           "metadataValidation", "test-index-v1"));
       when(fixture.cache.find(eq(runtime.id()), eq(path), any())).thenReturn(hasCache ? Optional.of(cached) : Optional.empty());
-      MavenResponse stale = MavenResponse.noBody(200);
+      RepositoryResponse stale = RepositoryResponse.noBody(200);
       when(fixture.reader.serveSnapshot(cached, true, path, "ATTACHMENT")).thenReturn(stale);
       var blocked = new java.util.concurrent.atomic.AtomicBoolean();
       when(fixture.proxyStateDao.isBlocked(eq(runtime.id()), any())).thenAnswer(call -> blocked.get());
@@ -925,12 +1014,12 @@ class RawProxyServiceTest {
       RawProxyService replica = new RawProxyService(fixture.assetDao, fixture.registry, fixture.writer,
           fixture.reader, fixture.proxyStateDao, fixture.fetcher, fixture.negativeCache, fixture.cache);
       for (RawProxyService service : List.of(fixture.service, replica)) {
-        java.util.function.Supplier<MavenResponse> read = () -> service.getMetadataFromUrlHidden(runtime, path,
+        java.util.function.Supplier<RepositoryResponse> read = () -> service.getMetadataFromUrlHidden(runtime, path,
             runtime.proxyRemoteUrl(), true, "test-index-v1", body -> {
-              throw new MavenExceptions.BadUpstreamException("malformed response containing private URL");
+              throw new RepositoryExceptions.BadUpstreamException("malformed response containing private URL");
             });
         if (hasCache) assertSame(stale, read.get());
-        else assertThrows(MavenExceptions.BadUpstreamException.class, read::get);
+        else assertThrows(RepositoryExceptions.BadUpstreamException.class, read::get);
       }
       verify(fixture.fetcher, times(1)).fetchWithBodyRetry(any(), eq(path), any());
       verify(fixture.proxyStateDao).recordFailure(eq(runtime.id()), eq(30L), eq("Invalid upstream metadata"), any());
@@ -972,7 +1061,7 @@ class RawProxyServiceTest {
   void rejectsNonProxyRepositories() {
     Fixture fixture = fixture();
 
-    assertThrows(MavenExceptions.MethodNotAllowed.class,
+    assertThrows(RepositoryExceptions.MethodNotAllowed.class,
         () -> fixture.service.get(runtime(RepositoryType.HOSTED, 60), "file.txt", false));
   }
 

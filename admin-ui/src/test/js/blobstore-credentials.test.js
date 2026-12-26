@@ -1,10 +1,8 @@
+const declarations = require("../../../../scripts/ui/test-fixture.cjs")("admin");
 const assert = require('node:assert/strict');
-const { readFileSync } = require('node:fs');
-const { join } = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const source = readFileSync(join(__dirname, '../../main/resources/META-INF/resources/admin/assets/admin.js'), 'utf8');
 function form() {
   const elements = new Map();
   function element(id) {
@@ -18,19 +16,50 @@ function form() {
   const context = {
     document: { getElementById: element, querySelectorAll: () => [] },
     updateRequiredMarker() {}, setFieldRequired: (input, required) => { input.required = required; },
-    showToast() {}, openFormModal() {}, isFileBlobStore: store => store.engine === 'file',
+    showToast() {}, openFormModal() {}, closeFormModal() {}, isFileBlobStore: store => store.engine === 'file',
     isAzureBlobStore: store => (store.engine || '').startsWith('azure'),
     lowerOrEmpty: value => (value || '').toLowerCase(),
   };
-  vm.createContext(context);
+  declarations.context(context);
   vm.runInContext(`let blobStoreFormMode = 'create'; let editingBlobStoreId = null; let blobStores = [];\n`
-    + source.slice(source.indexOf('const blobStoreS3RequiredFields'), source.indexOf('const repositoryRequiredFields'))
-    + source.slice(source.indexOf('function blobStoreFormPayload()'), source.indexOf('function hideBlobStoreForm()')), context);
+    + declarations(
+      "blobStoreS3RequiredFields", "blobStoreFileRequiredFields", "blobStoreAzureRequiredFields",
+      "blobStoreAzureFields", "blobStoreS3DefaultEndpoint", "blobStoreFormFields",
+    )
+    + declarations(
+      "blobStoreFormPayload", "azureBlobStoreFormPayload", "blobStoreAzureCredentialType",
+      "azureIdentityFieldsVisible", "azureWorkloadFieldsVisible", "azureTokenFileVisible",
+      "blobStoreCredentialSource", "activeBlobStoreRequiredFields", "activeAzureBlobStoreRequiredFields",
+      "azureSecretRequired", "refreshBlobStoreRequiredMarkers", "validateBlobStoreForm",
+      "clearBlobStoreFieldError", "clearBlobStoreFormErrors", "setBlobStoreFormTitle",
+      "setSecretFieldMode", "setAccessFieldMode", "blobStoreFormModeControls",
+      "bindBlobStoreFormModeControls", "refreshBlobStoreEngineControls",
+      "refreshBlobStoreEndpointDefault", "setBlobStoreFieldLabel", "showCreateBlobStoreForm",
+      "showEditBlobStoreForm", "hideBlobStoreForm", "blobStoreInitialFocusField", "normalizeBlobStoreEngine",
+    ), context);
   context.showCreateBlobStoreForm();
   element('blobstore-name').value = 'test';
   element('blobstore-bucket').value = 'bucket';
   return { context, element, run: script => vm.runInContext(script, context) };
 }
+
+test('engine selection is available only when creating a blob store', () => {
+  const { context, element, run } = form();
+  const picker = element('blobstore-engine');
+  assert.equal(picker.disabled, false);
+  for (const engine of ['file', 'azure', 'aws-s3', 'oss-native']) {
+    run(`blobStores = [{ id: 1, name: 'empty', engine: '${engine}' }]`);
+    context.showEditBlobStoreForm(1);
+    context.refreshBlobStoreEngineControls();
+    assert.equal(picker.disabled, true);
+    assert.equal(context.blobStoreFormPayload().engine, engine);
+    context.hideBlobStoreForm();
+    assert.equal(picker.disabled, false);
+    context.showCreateBlobStoreForm();
+    assert.equal(picker.disabled, false);
+    assert.equal(picker.value, 'aws-s3');
+  }
+});
 
 test('AWS default credentials allow blank keys and discard hidden stale inputs from payload', () => {
   const { context, element } = form();
@@ -82,17 +111,47 @@ test('switching an existing default store to static requires new keys', () => {
   assert.equal(context.validateBlobStoreForm(), false);
 });
 
-test('OSS Native forces static keys while file storage does not require S3 credentials', () => {
+test('OSS Native starts with static keys and file storage does not require credentials', () => {
   const { context, element } = form();
   element('blobstore-engine').value = 'oss-native';
   context.refreshBlobStoreEngineControls();
-  assert.equal(element('blobstore-credential-source').disabled, true);
+  assert.equal(element('blobstore-credential-source').disabled, false);
   assert.equal(context.blobStoreFormPayload().credentialSource, 'static');
   assert.equal(context.validateBlobStoreForm(), false);
   element('blobstore-engine').value = 'file';
   context.refreshBlobStoreEngineControls();
   assert.equal(context.validateBlobStoreForm(), true);
   assert.equal(element('blobstore-secret-key').required, false);
+});
+
+test('OSS role edits preserve the mode and never send hidden static keys', () => {
+  for (const role of ['ecs-ram-role', 'oidc-role-arn']) {
+    const { context, element, run } = form();
+    run(`blobStores = [{ id: 2, name: 'oss', engine: 'oss-native', endpoint: 'https://oss-cn-hangzhou.aliyuncs.com',
+      region: 'cn-hangzhou', bucket: 'bucket', credentialSource: '${role}' }];`);
+    context.showEditBlobStoreForm(2);
+    assert.equal(context.validateBlobStoreForm(), true);
+    assert.equal(element('blobstore-access-key').required, false);
+    assert.equal(element('blobstore-secret-key').disabled, true);
+    element('blobstore-access-key').value = 'hidden';
+    element('blobstore-secret-key').value = 'hidden';
+    const payload = context.blobStoreFormPayload();
+    assert.equal(payload.credentialSource, role);
+    assert.equal(payload.accessKey, '');
+    assert.equal(payload.secretKey, '');
+    element('blobstore-engine').value = 'file';
+    context.refreshBlobStoreEngineControls();
+    assert.equal(element('blobstore-credential-source').disabled, true);
+    assert.equal(context.blobStoreFormPayload().accessKey, '');
+    assert.equal(context.blobStoreFormPayload().secretKey, '');
+    element('blobstore-engine').value = 'oss-native';
+    context.refreshBlobStoreEngineControls();
+    assert.equal(context.blobStoreFormPayload().credentialSource, role);
+    element('blobstore-engine').value = 'aws-s3';
+    context.refreshBlobStoreEngineControls();
+    assert.equal(element('blobstore-credential-source').value, 'static');
+    assert.equal(element('blobstore-access-key').required, true);
+  }
 });
 
 test('Escape dismisses credential help before closing the form and preserves unsaved values', () => {
@@ -122,8 +181,12 @@ test('Escape dismisses credential help before closing the form and preserves uns
     element('blobstore-name').value = '';
   };
   vm.runInContext(`let activeFieldHelpTrigger = null; let fieldHelpHideTimer = null;\n`
-    + source.slice(source.indexOf('function clearFieldHelpHideTimer()'), source.indexOf('function refreshCleanupScheduleFields()'))
-    + source.slice(source.indexOf('function handleFormModalKeydown(event)'), source.indexOf('const blobStoreS3RequiredFields')), context);
+    + declarations(
+      "clearFieldHelpHideTimer", "positionFieldHelpPopover", "showFieldHelpPopover",
+      "hideFieldHelpPopover", "scheduleFieldHelpPopoverHide", "bindFieldHelpTrigger",
+      "bindFieldHelpTooltips",
+    )
+    + declarations("handleFormModalKeydown"), context);
   context.bindFieldHelpTooltips();
 
   function press(key) {
@@ -154,14 +217,12 @@ test('Escape dismisses credential help before closing the form and preserves uns
   assert.equal(modal.hidden, true, 'Escape must still close the form once the tooltip is hidden');
 });
 
-
 test('native confirmation dialogs retain Escape and Tab above a form modal', () => {
-  const context = vm.createContext({
+  const context = declarations.context({
     trapFocusInFormModal() { throw new Error('must not trap the native dialog focus'); },
     activeFormModal() { throw new Error('must not dismiss the underlying form'); }
   });
-  vm.runInContext(source.slice(source.indexOf('function handleFormModalKeydown(event)'),
-    source.indexOf('const blobStoreS3RequiredFields')), context);
+  vm.runInContext(declarations("handleFormModalKeydown"), context);
   for (const key of ['Escape', 'Tab']) {
     const event = { key, target: { closest: selector => selector === 'dialog[open]' ? {} : null },
       preventDefault() { throw new Error('must let the native dialog handle the key'); } };

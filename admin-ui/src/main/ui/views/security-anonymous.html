@@ -1,0 +1,66 @@
+        <section class="view" id="security-anonymous-view">
+          <div class="page-heading">
+            <span class="heading-icon"><span class="lucide-icon icon-user-round-x" aria-hidden="true"></span></span>
+            <h1>Anonymous Access</h1>
+            <span class="heading-copy">Configure the anonymous user used for unauthenticated repository reads</span>
+          </div>
+          <div id="security-anonymous-load" class="anonymous-load">
+            <span id="security-anonymous-load-status" role="status">Loading…</span>
+            <button id="security-anonymous-retry" type="button" class="create-button secondary" hidden>Retry</button>
+          </div>
+          <form id="security-anonymous-form" novalidate hidden>
+            <fieldset id="security-anonymous-fields">
+              <div class="anonymous-panel">
+                <label class="form-switch anonymous-permission">
+                  <span>Allow anonymous repository reads</span>
+                  <input id="security-anonymous-enabled" type="checkbox" role="switch" aria-describedby="security-anonymous-effect">
+                </label>
+                <p id="security-anonymous-effect" class="anonymous-help"></p>
+              </div>
+              <section class="anonymous-panel" aria-labelledby="security-anonymous-identity">
+                <div class="anonymous-identity-heading">
+                  <h2 id="security-anonymous-identity">Anonymous identity</h2>
+                  <dl><dt>User source</dt><dd data-i18n-skip>Local</dd></dl>
+                </div>
+                <div class="form-grid anonymous-identity-fields">
+                  <div class="form-field">
+                    <label for="security-anonymous-user-id">User ID</label>
+                    <input id="security-anonymous-user-id" type="text" autocomplete="off" required aria-describedby="security-anonymous-user-help">
+                    <small id="security-anonymous-user-help" class="anonymous-help">Use an active local account.</small>
+                  </div>
+                  <div class="anonymous-realm-info">
+                    <dl>
+                      <dt>Realm name</dt>
+                      <dd><code id="security-anonymous-realm-id" data-i18n-skip></code></dd>
+                    </dl>
+                    <small class="anonymous-help">Identifies anonymous requests. Permissions come from the local account.</small>
+                  </div>
+                </div>
+              </section>
+              <section class="anonymous-panel anonymous-sources" aria-labelledby="security-anonymous-sources-title">
+                <div class="anonymous-identity-heading">
+                  <div class="field-label">
+                    <h2 id="security-anonymous-sources-title">Allowed IPs and CIDRs</h2>
+                    <span class="field-help" tabindex="0" role="note" aria-label="Allowed IPs and CIDRs"
+                      data-tooltip="This restriction applies only to the anonymous account. Its existing permissions still apply."><span class="lucide-icon icon-info" aria-hidden="true"></span></span>
+                  </div>
+                  <span class="anonymous-source-count" id="security-anonymous-source-count" data-i18n-skip></span>
+                </div>
+                <div class="anonymous-source-editor" dir="ltr" data-i18n-skip>
+                  <span id="security-anonymous-lines" aria-hidden="true"></span>
+                  <div id="security-anonymous-sources" role="textbox" aria-multiline="true"
+                    aria-labelledby="security-anonymous-sources-title" aria-describedby="security-anonymous-sources-help security-anonymous-source-error"
+                    contenteditable="plaintext-only" spellcheck="false" autocapitalize="off" autocorrect="off"
+                    data-example="192.168.1.0/24&#10;2001:db8::/48"></div>
+                </div>
+                <small id="security-anonymous-source-error" role="alert" hidden></small>
+                <small class="anonymous-help" id="security-anonymous-sources-help">Enter one IPv4 or IPv6 address or CIDR per line. Leave blank to allow all sources.</small>
+              </section>
+            </fieldset>
+            <div class="settings-actions">
+              <span id="security-anonymous-edit-status" role="status" tabindex="-1"></span>
+              <button class="create-button secondary" id="security-anonymous-discard" type="button" disabled>Discard changes</button>
+              <button class="create-button" id="save-security-anonymous-button" type="submit" disabled>Save changes</button>
+            </div>
+          </form>
+        </section>

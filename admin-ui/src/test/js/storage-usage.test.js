@@ -1,9 +1,9 @@
+const declarations = require("../../../../scripts/ui/test-fixture.cjs")("admin");
 const assert = require('node:assert/strict');
-const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
-const source = readFileSync(join(__dirname, '../../main/resources/META-INF/resources/admin/assets/admin.js'), 'utf8');
+
 const flush = () => new Promise(resolve => setImmediate(resolve));
 function setup(fetch) {
   const elements = new Map();
@@ -13,20 +13,55 @@ function setup(fetch) {
   };
   const context = {
     document: { documentElement: { lang: 'en' }, getElementById: element, querySelectorAll: () => [] },
-    fetch, escapeHtml: String, responseErrorMessage: async () => 'unavailable', showToast() {},
+    fetch, responseErrorMessage: async () => 'unavailable', showToast() {},
     renderBlobStores() { context.blobRenders++; }, renderRepositories() { context.repoRenders++; },
     refreshRepositoryBlobStoreOptions() {}, refreshRepositoryMemberOptions() {}, autoCheckBlobStores() {},
     lowerOrEmpty: value => String(value || '').toLowerCase(), repositoryDisplayUrl: () => '',
     blobRenders: 0, repoRenders: 0,
   };
-  vm.createContext(context);
-  vm.runInContext('let repositories = [], blobStores = [], repositoryUsage, blobStoreUsage; let repositoryLoadVersion = 0, blobStoreLoadVersion = 0; let repositorySort = {key:"name",direction:"asc"}, blobStoreSort = {key:"name",direction:"asc"};\n'
-    + source.slice(source.indexOf('function filteredRepositories()'), source.indexOf('function toggleRepositorySort('))
-    + source.slice(source.indexOf('function blobStoreSortValue('), source.indexOf('function renderBlobStores('))
-    + source.slice(source.indexOf('function inventoryValue('), source.indexOf('function blobStoreFormPayload()')), context);
+  declarations.context(context);
+  vm.runInContext('var repositories = [], blobStores = [], repositoryUsage, blobStoreUsage; let repositoryLoadVersion = 0, blobStoreLoadVersion = 0; var repositorySort = {key:"name",direction:"asc"}, blobStoreSort = {key:"name",direction:"asc"};\n'
+    + declarations("escapeHtml", "repositoryRequest", "listRepositoryRecipes", "listRepositories")
+    + declarations("repositoryStatus", "filteredRepositories", "repositorySortValue", "sortRepositories")
+    + declarations("blobStoreSortValue", "sortBlobStores", "toggleBlobStoreSort")
+    + declarations(
+      "inventoryValue", "formatInventoryBytes", "renderInventoryMetric", "renderGroupUsage",
+      "renderRepositoryMetric", "renderUsageSummary", "refreshRepositoryStoreFilter",
+      "showBlobStoreRepositories",
+      "fetchInventoryUsage", "loadBlobStores", "loadRepositoryRecipes", "loadRepositories",
+    ), context);
   return { context, element, run: code => vm.runInContext(code, context) };
 }
 const response = value => ({ ok: true, json: async () => value });
+
+test('the store picker lists each visible store once and keeps literal store names', () => {
+  const { context: c, element, run } = setup();
+  run('repositories = ["z", "a", "a", "x&y", null].map(blobStoreName => ({blobStoreName}))');
+  const store = element('repository-store-filter');
+  store.value = 'x&y';
+  c.refreshRepositoryStoreFilter();
+  assert.deepEqual(Array.from(store.innerHTML.matchAll(/value="([^"]*)"/g), match => match[1]), ['', 'a', 'x&amp;y', 'z']);
+  assert.match(store.innerHTML, /data-i18n-skip>x&amp;y<\/option>/);
+  assert.equal(store.value, 'x&y');
+  assert.equal(c.filteredRepositories().length, 1);
+});
+
+test('a drill-down to an unused store survives reload and can be cleared', () => {
+  const { context: c, element, run } = setup();
+  c.switchView = view => assert.equal(view, 'repositories');
+  run('repositories = [{ blobStoreName: "default" }]');
+  element('repository-filter').value = 'old keyword';
+  c.showBlobStoreRepositories('empty');
+  c.refreshRepositoryStoreFilter();
+  assert.equal(element('repository-filter').value, '');
+  assert.equal(c.filteredRepositories().length, 0);
+  const store = element('repository-store-filter');
+  assert.match(store.innerHTML, /value="empty"/);
+  assert.equal(store.value, 'empty');
+  store.value = '';
+  assert.equal(c.filteredRepositories().length, 1);
+});
+
 test('decimal-string JSON metrics preserve the full long range and reject already-rounded numbers', () => {
   const { context: c } = setup();
   const snapshot = JSON.parse('{"usage":{"1":{"assetCount":"9007199254740993","totalBytes":"9223372036854775807","unknownSizeCount":"0"}}}');
@@ -210,8 +245,10 @@ for (const kind of ['repository', 'blobstore']) {
       return response(kind === 'repository' ? [{id:1,name:'repo',blobStoreName:'store'}] : {stores:[{id:1,name:'store'}]});
     });
     const load = () => kind === 'repository' ? c.loadRepositories() : c.loadBlobStores();
-    await load();
-    assert.equal(c[kind === 'repository' ? 'repoRenders' : 'blobRenders'], 1);
+    const loading = load();
+    if (kind === 'repository') assert.equal(c.repoRenders, 1, 'empty list shows loading immediately');
+    await loading;
+    assert.equal(c[kind === 'repository' ? 'repoRenders' : 'blobRenders'], kind === 'repository' ? 2 : 1);
     assert.equal(run(kind === 'repository' ? 'repositoryUsage' : 'blobStoreUsage'), undefined);
     await load();
     pending[1](response({usage:{1:{assetCount:20,blobCount:20}}}));
