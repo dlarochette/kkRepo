@@ -115,7 +115,7 @@
             <button class="criteria-button" id="component-search-button" type="submit">Search</button>
           </form>
           <div class="result-note" id="component-result-note"><span class="lucide-icon icon-info" aria-hidden="true"></span> Only showing the first 20 of <span id="component-total">0</span> results</div>
-          <div class="result-note" id="component-criteria-note" hidden><span class="lucide-icon icon-info" aria-hidden="true"></span> <span>Oldest components first. Docker images can only be searched by keyword.</span></div>
+          <div class="result-note" id="component-criteria-note" hidden><span class="lucide-icon icon-info" aria-hidden="true"></span> <span>Docker images can only be searched by keyword.</span></div>
           <div class="nx-table-frame">
             <table class="nx-table">
               <thead>
@@ -130,6 +130,14 @@
                 </tr>
               </thead>
               <tbody id="component-table"></tbody>
+              <tfoot id="component-pager" hidden>
+                <tr>
+                  <td colspan="7">
+                    <button class="secondary-button" type="button" id="continue-search"></button>
+                    <span id="component-page-error" role="alert"></span>
+                  </td>
+                </tr>
+              </tfoot>
             </table>
           </div>
         </section>

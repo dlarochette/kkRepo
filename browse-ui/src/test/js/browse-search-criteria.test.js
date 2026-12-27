@@ -17,8 +17,8 @@ function load(globals = {}) {
     "SEARCH_ROUTE_FORMAT", "FORMAT_ROUTE_SEGMENT", "normalizeSearchFormat", "normalizeCustomSearchFormat",
     "searchHash", "parseBrowseHash", "parseNexusSearchRoute",
     "SEARCH_CRITERIA", "CRITERION_SEPARATOR", "parseSearchCriteria", "encodeSearchCriteria", "unquoted",
-    "searchCriterionProblem", "hasCoordinateCriteria", "nexusSearchParams", "keywordQuery", "criterionRow",
-    "fetchCriteriaComponents",
+    "searchCriterionProblem", "hasCoordinateCriteria", "criteriaSearchParams", "criterionRow",
+    "CRITERIA_PAGE_SIZE", "fetchCriteriaComponents",
   ), context);
   return context;
 }
@@ -89,15 +89,15 @@ test("still opens the previous kkrepo links", () => {
   assert.equal(open(context, "#browse/search/custom?format=go&q=x").customSearchFormat, "go");
 });
 
-test("sends every criterion to the Nexus search endpoint", () => {
+test("sends every criterion to the component search, with the keyword as typed", () => {
   const context = load();
-  const params = (criteria, format = "all") => context.nexusSearchParams(criteria, format).toString();
+  const params = (criteria, format = "all") => context.criteriaSearchParams(criteria, format).toString();
   assert.equal(
     params([{ id: "keyword", value: "acme" }, { id: "repository_name", value: "releases" }]),
-    "q=acme*&repository=releases");
+    "q=acme&repository=releases");
   assert.equal(
     params([{ id: "keyword", value: '"acme etl"' }, { id: "version", value: "1.*" }], "npm"),
-    "q=acme-etl&version=1.*&format=npm");
+    "q=%22acme+etl%22&version=1.*&format=npm");
   assert.equal(params([{ id: "keyword", value: "org.acme:widget" }, { id: "version", value: "1" }]),
     "q=org.acme%3Awidget&version=1");
   assert.equal(
@@ -109,7 +109,7 @@ test("sends every criterion to the Nexus search endpoint", () => {
 test("refuses what the endpoint cannot honor instead of ignoring it", () => {
   const context = load();
   const refused = (criteria, format, message) =>
-    assert.throws(() => context.nexusSearchParams(criteria, format), { message });
+    assert.throws(() => context.criteriaSearchParams(criteria, format), { message });
   refused([{ id: "assets.attributes.maven2.extension", value: "jar" }], "maven2",
     "Search criterion not supported: assets.attributes.maven2.extension");
   refused([{ id: "constructor", value: "x" }], "all", "Search criterion not supported: constructor");
@@ -133,25 +133,153 @@ test("shows an unsupported criterion as such", () => {
   assert.doesNotMatch(context.criterionRow({ id: "version", value: "1" }, "all"), /is-unsupported/);
 });
 
-test("reads the pages of the Nexus search endpoint", async () => {
+test("reads the pages of the component search", async () => {
   const requests = [];
+  const response = { items: [{ name: "widget" }], continuationToken: "next" };
   const context = load({
     fetch: async (url) => {
       requests.push(url);
-      return { ok: true, json: async () => ({
-        items: [
-          { repository: "releases", format: "maven2", group: "org.acme", name: "widget", version: "1",
-            assets: [{ path: "org/acme/widget/1/widget-1.jar" }] },
-          { repository: "harmony", format: "ohpm", group: "acme", name: "ui", version: "2", assets: [{ path: "x.har" }] },
-        ],
-        continuationToken: "next",
-      }) };
+      return { ok: true, json: async () => response };
     },
   });
-  const page = plain(await context.fetchCriteriaComponents([{ id: "version", value: "1" }], "all", "token"));
-  assert.deepEqual(requests, ["/service/rest/v1/search?version=1&continuationToken=token"]);
-  assert.equal(page.continuationToken, "next");
-  assert.deepEqual(page.items.map(({ browsePath }) => browsePath),
-    ["org/acme/widget/1/widget-1.jar", "@acme/ui/2"]);
-  assert.ok(!("assets" in page.items[0]));
+  const page = await context.fetchCriteriaComponents([{ id: "version", value: "1" }], "all", "token");
+  assert.deepEqual(requests, ["/internal/search/components?version=1&limit=50&continuationToken=token"]);
+  assert.equal(page, response);
+});
+
+/** Runs the real search against a server that answers one page per format and token. */
+function searchPage(pages) {
+  const requests = [];
+  const opened = [];
+  const elements = {
+    "component-keyword": { value: "" }, "component-total": {},
+    "component-result-note": {}, "component-criteria-note": {},
+    "component-table": { innerHTML: "", insertAdjacentHTML(_, html) { this.innerHTML += html; } },
+    "component-pager": {}, "continue-search": {}, "component-page-error": {},
+  };
+  const fields = [{ dataset: { searchCriterion: "name.raw" }, value: "widget*" }];
+  const context = load({
+    searchRequestSeq: 0, componentsCache: [], activeCustomSearchFormat: "maven2", activeSearchFormat: "custom",
+    componentBrowsePath: () => "path", openSearchResult: (component) => opened.push(component.name),
+    window: { location: { pathname: "/browse/", search: "", hash: "" }, history: { replaceState() {} } },
+    document: {
+      getElementById: (id) => elements[id],
+      querySelectorAll: (selector) => selector === "[data-search-criterion]" ? fields : [],
+    },
+    fetch: async (url) => {
+      const params = new URL(url, "http://repo.example").searchParams;
+      requests.push(params);
+      return { ok: true, json: async () => pages(params) };
+    },
+  });
+  vm.runInContext(declarations(
+    "enteredSearchCriteria", "selectedSearchFormat", "renderSearch", "handleSearchResult"), context);
+  return {
+    context, requests, fields, elements, opened,
+    more: () => elements["continue-search"].onclick(),
+    table: () => elements["component-table"].innerHTML,
+  };
+}
+
+const formatPage = (params) => ({
+  items: [{ name: `${params.get("format")}-${params.get("continuationToken") || "first"}` }],
+  continuationToken: params.has("continuationToken") ? null : "second",
+});
+
+test("the Docker exclusion note only appears for cross-format criteria", async () => {
+  const page = searchPage(formatPage);
+  await page.context.renderSearch("custom", "maven2");
+  assert.equal(page.elements["component-criteria-note"].hidden, true);
+  assert.equal(page.elements["component-result-note"].hidden, true);
+  page.context.activeSearchFormat = "all";
+  await page.context.renderSearch("all");
+  assert.equal(page.elements["component-criteria-note"].hidden, false);
+});
+
+test("Show more continues an unchanged search", async () => {
+  const page = searchPage(formatPage);
+  await page.context.renderSearch("custom", "maven2");
+  page.elements["component-table"].innerHTML += "<!-- existing row -->";
+  await page.more();
+  assert.match(page.table(), /existing row/);
+  assert.equal(page.elements["component-pager"].hidden, true);
+  assert.equal(page.requests[1].get("continuationToken"), "second");
+  assert.match(page.table(), /maven2-first[\s\S]*maven2-second/);
+});
+
+test("Show more starts over once the custom format or a criterion changed", async () => {
+  for (const change of [
+    (page) => page.context.setCustomFormat("raw"),
+    (page) => { page.fields[0].value = "gadget"; },
+  ]) {
+    const page = searchPage(formatPage);
+    vm.runInContext("setCustomFormat = (format) => { formatsState.activeCustomSearchFormat = format; }", page.context);
+    await page.context.renderSearch("custom", "maven2");
+    change(page);
+    await page.more();
+    const format = page.context.selectedSearchFormat();
+    assert.equal(page.requests[1].get("format"), format);
+    assert.equal(page.requests[1].get("continuationToken"), null);
+    assert.equal(page.requests[1].get("name"), page.fields[0].value);
+    assert.equal(page.table().match(/component-result-row/g).length, 1);
+    assert.match(page.table(), new RegExp(`${format}-first`));
+  }
+});
+
+test("clicks and keyboard events open the matching result across appended pages", async () => {
+  const page = searchPage(formatPage);
+  await page.context.renderSearch("custom", "maven2");
+  await page.more();
+  const indices = Array.from(page.table().matchAll(/data-component-result-index="(\d+)"/g), match => match[1]);
+  assert.deepEqual(indices, ["0", "1"]);
+  const target = (index) => ({ closest: () => ({ dataset: { componentResultIndex: index } }) });
+  page.context.handleSearchResult({ type: "click", target: target("0") });
+  page.context.handleSearchResult({ type: "keydown", key: "Tab", target: target("1") });
+  for (const key of ["Enter", " "]) {
+    let prevented = false;
+    page.context.handleSearchResult({ type: "keydown", key, target: target("1"),
+      preventDefault() { prevented = true; } });
+    assert.equal(prevented, true);
+  }
+  assert.deepEqual(page.opened, ["maven2-first", "maven2-second", "maven2-second"]);
+});
+
+test("a failed continuation keeps the previous rows and allows retrying the same cursor", async () => {
+  let failed = false;
+  const page = searchPage(params => {
+    if (params.has("continuationToken") && !failed) {
+      failed = true;
+      throw new Error("Try again");
+    }
+    return formatPage(params);
+  });
+  await page.context.renderSearch("custom", "maven2");
+  const first = page.table();
+  const next = page.more();
+  assert.equal(page.elements["continue-search"].disabled, true);
+  assert.equal(page.table(), first);
+  await next;
+  assert.equal(page.table(), first);
+  assert.equal(page.elements["component-total"].textContent, "1");
+  assert.equal(page.elements["component-page-error"].textContent, "Search failed: Try again");
+  assert.equal(page.elements["continue-search"].disabled, false);
+  await page.more();
+  assert.equal(page.requests[2].get("continuationToken"), "second");
+  assert.equal(page.elements["component-page-error"].textContent, "");
+  assert.equal(page.elements["component-total"].textContent, "2");
+});
+
+test("a late continuation cannot append to a new search or change its pager", async () => {
+  let finish;
+  const page = searchPage(params => params.has("continuationToken")
+    ? new Promise(resolve => { finish = resolve; }) : formatPage(params));
+  await page.context.renderSearch("custom", "maven2");
+  const pending = page.more();
+  await page.context.renderSearch("custom", "raw");
+  finish({ items: [{ name: "stale" }] });
+  await pending;
+  assert.doesNotMatch(page.table(), /stale|maven2/);
+  assert.match(page.table(), /raw-first/);
+  assert.equal(page.elements["component-pager"].hidden, false);
+  assert.equal(page.elements["continue-search"].disabled, false);
 });

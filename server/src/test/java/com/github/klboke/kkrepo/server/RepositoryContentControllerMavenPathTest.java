@@ -3,16 +3,15 @@ package com.github.klboke.kkrepo.server;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.klboke.kkrepo.core.RepositoryFormat;
 import com.github.klboke.kkrepo.core.RepositoryType;
 import com.github.klboke.kkrepo.persistence.jdbc.api.model.RepositoryRecord;
 import com.github.klboke.kkrepo.protocol.maven.path.MavenPath;
-import com.github.klboke.kkrepo.server.maven.MavenExceptions;
 import com.github.klboke.kkrepo.server.maven.MavenHostedService;
-import com.github.klboke.kkrepo.server.maven.MavenResponse;
-import com.github.klboke.kkrepo.server.maven.RepositoryRuntime;
-import com.github.klboke.kkrepo.server.maven.RepositoryRuntimeRegistry;
+import com.github.klboke.kkrepo.server.runtime.RepositoryExceptions;
+import com.github.klboke.kkrepo.server.runtime.RepositoryResponse;
+import com.github.klboke.kkrepo.server.runtime.RepositoryRuntime;
+import com.github.klboke.kkrepo.server.runtime.RepositoryRuntimeRegistry;
 import com.github.klboke.kkrepo.server.security.ForwardedHeaderPolicy;
 import com.github.klboke.kkrepo.server.security.RepositorySecurityFilter;
 import com.github.klboke.kkrepo.server.support.dao.RepositoryDaoAdapter;
@@ -83,7 +82,7 @@ class RepositoryContentControllerMavenPathTest {
     MockHttpServletRequest request = new MockHttpServletRequest("DELETE", "/repository/maven/");
     request.setAttribute(RepositorySecurityFilter.NORMALIZED_REPOSITORY_PATH_ATTRIBUTE, "");
 
-    assertThrows(MavenExceptions.MavenNotFoundException.class, () -> controller.delete("maven", request));
+    assertThrows(RepositoryExceptions.NotFoundException.class, () -> controller.delete("maven", request));
     assertEquals(List.of(), hosted.paths);
   }
 
@@ -92,8 +91,8 @@ class RepositoryContentControllerMavenPathTest {
     RecordingHostedService hosted = new RecordingHostedService();
     RepositoryProtocolController controller = controller(hosted);
 
-    // MavenErrorAdvice maps BadRequestException to HTTP 400.
-    assertThrows(MavenExceptions.BadRequestException.class, () -> controller.get(
+    // RepositoryErrorAdvice maps BadRequestException to HTTP 400.
+    assertThrows(RepositoryExceptions.BadRequestException.class, () -> controller.get(
         "maven", new MockHttpServletRequest("GET", "/repository/maven/com/acme/app/1.0/app%zz.pom")));
     assertEquals(List.of(), hosted.paths);
   }
@@ -103,20 +102,8 @@ class RepositoryContentControllerMavenPathTest {
         1L, "maven", RepositoryFormat.MAVEN2, RepositoryType.HOSTED, "maven2-hosted", true, 1L,
         null, null, null, null, null, true, Map.of()));
     return RepositoryProtocolControllerTestSupport.controller(
-        new RepositoryRuntimeRegistry(repositories, 0),
-        hosted, null, null,
-        null, null,
-        null, null,
-        null,
-        null, null, null,
-        null, null,
-        null, null, null,
-        null, null, null,
-        null, null, null,
-        null, null, null,
-        null, null, null,
-        new ObjectMapper(),
-        new ForwardedHeaderPolicy(""));
+        new RepositoryRuntimeRegistry(repositories, 0), new ForwardedHeaderPolicy(""),
+        services -> services.hosted = hosted);
   }
 
   private static final class RecordingHostedService extends MavenHostedService {
@@ -127,9 +114,9 @@ class RepositoryContentControllerMavenPathTest {
     }
 
     @Override
-    public MavenResponse get(RepositoryRuntime runtime, MavenPath path, boolean headOnly) {
+    public RepositoryResponse get(RepositoryRuntime runtime, MavenPath path, boolean headOnly) {
       paths.add(path.path());
-      return MavenResponse.noBody(200, 0, "application/octet-stream", "sha1",
+      return RepositoryResponse.noBody(200, 0, "application/octet-stream", "sha1",
           Instant.parse("2026-06-08T00:00:00Z"));
     }
   }

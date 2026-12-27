@@ -18,8 +18,8 @@ The storage SPI is the first successful step of the inversion:
   `create`, `invalidate`).
 - `core/blobstore/BlobStoreProviders` resolves a persisted `blob_store` row to a provider.
 - `storage-file`, `storage-s3` and `storage-azure` implement the port.
-- `server/maven/BlobStorageRegistry` depends on `List<BlobStoreProvider>`, not on a concrete
-  factory.
+- `server/runtime/BlobStorageRegistry` selects a provider from its injected
+  `List<BlobStoreProvider>`.
 
 This proposal applies the same pattern to repository formats and network transports, behind a
 common registration mechanism.
@@ -41,8 +41,8 @@ first consumers, and validates them with Git LFS end to end. Everything else is 
 | --- | --- | --- |
 | Closed format enum | `core/RepositoryFormat` (891 references in `server`) | A new format requires editing the enum and every switch. |
 | Servlet/Spring in the handler port | `server/routing/RepositoryProtocolHandler`, `RepositoryProtocolRequest` | A plugin cannot stay framework-agnostic; it depends on `ResponseEntity`, `HttpServletRequest` and `MultipartFile`. |
-| Wide runtime record | `server/maven/RepositoryRuntime` | The request context mixes configuration with server-only concerns (proxy credentials, NTLM, redirect hosts). |
-| Concrete network client | `server/maven/HttpRemoteFetcher` | No transport SPI; proxy services cannot use an alternative implementation. |
+| Wide runtime record | `server/runtime/RepositoryRuntime` | The request context mixes configuration with server-only concerns (proxy credentials, NTLM, redirect hosts). |
+| Concrete network client | `server/runtime/proxy/HttpRemoteFetcher` | Proxy services depend on the fetcher directly and cannot select a different transport. |
 | No plugin loader | none | External JARs cannot contribute handlers or providers. |
 | Broad persistence contract | `PersistenceStores` (all DAOs) | A plugin would depend on the full JDBC surface and the internal schema. |
 
@@ -230,7 +230,7 @@ interfaces later:
 ## Fork status: wider PoC on `integration/all-prs`
 
 This fork ships the wider proof of concept recorded below rather than the narrowed v1 of #508: the
-`script-host`, `plugin-helm`, `plugin-ohpm`, `plugin-builtin` and `plugin-storage-*` modules are
+`script-host`, `plugin-helm`, `plugin-ohpm` and `plugin-storage-*` modules are
 present, Git LFS goes through `GitLfsWriteOperations`, and several items listed under
 [Deferred](#deferred) (scripts, cleanup rules, maintenance tasks, storage plugins that take over a
 built-in type) are implemented. The #508 identifiers used in the v1 sections above
@@ -644,12 +644,8 @@ The first slice is implemented on `feat/plugin-api`:
 - `plugin-gitlfs` extracts the Git LFS batch, verify and object upload routes (POST/PUT). It uses a
   narrow host `GitLfsWriteOperations` service; metadata, leases, policies, transactions and audit
   stay in the server. Streaming downloads stay in the focused built-in handler.
-- `plugin-builtin` extracts the final catch-all route for every built-in format, repository kind and
-  method. It registers at order `999`, below focused handlers, and delegates through a
-  `BuiltinProtocolOperations` host service. The plugin declares `usesRawRequest()` so the dispatcher
-  does not buffer uploads or multipart bodies; `RepositoryResponse` now carries a `StreamingBody`,
-  keeping downloads streamed end to end. The existing built-in handler remains the host
-  implementation and the fallback when the plugin is not installed.
+- `plugin-builtin` was removed with the v1.7.0 merge. It extracted the catch-all route and delegated
+  to the monolithic built-in handler, which upstream replaced with one handler per format.
 - `RepositoryContext` now exposes a portable `RepositoryPolicy` (write/version/layout) and a narrow
   host-service lookup. The opaque host request is reserved for host adapters.
 - The `native` build profile keeps GraalJS/Truffle off the native classpath to keep the image
@@ -749,8 +745,8 @@ loader in one change.
 
 - `core/src/main/java/com/github/klboke/kkrepo/core/blobstore/BlobStoreProvider.java`
 - `core/src/main/java/com/github/klboke/kkrepo/core/blobstore/BlobStoreProviders.java`
-- `server/src/main/java/com/github/klboke/kkrepo/server/maven/BlobStorageRegistry.java`
-- `server/src/main/java/com/github/klboke/kkrepo/server/maven/HttpRemoteFetcher.java`
-- `persistence-jdbc/src/main/java/com/github/klboke/kkrepo/persistence/jdbc/api/PersistenceStoreFactories.java`
+- `repository-runtime/src/main/java/com/github/klboke/kkrepo/server/runtime/BlobStorageRegistry.java`
+- `repository-runtime/src/main/java/com/github/klboke/kkrepo/server/runtime/proxy/HttpRemoteFetcher.java`
+- `persistence/jdbc/src/main/java/com/github/klboke/kkrepo/persistence/jdbc/api/PersistenceStoreFactories.java`
 - `scanner-adapter/` (out-of-process adapter pattern)
 - #508 (implementation) and the review of this ADR

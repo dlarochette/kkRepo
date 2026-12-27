@@ -21,10 +21,8 @@ import com.github.klboke.kkrepo.protocol.maven.path.MavenPath;
 import com.github.klboke.kkrepo.server.RepositoryProtocolController;
 import com.github.klboke.kkrepo.server.RepositoryProtocolControllerTestSupport;
 import com.github.klboke.kkrepo.server.maven.MavenHostedService;
-import com.github.klboke.kkrepo.server.maven.MavenHtmlListingService;
-import com.github.klboke.kkrepo.server.maven.MavenResponse;
-import com.github.klboke.kkrepo.server.maven.RepositoryBrowseHtmlController;
-import com.github.klboke.kkrepo.server.maven.RepositoryRuntimeRegistry;
+import com.github.klboke.kkrepo.server.runtime.RepositoryResponse;
+import com.github.klboke.kkrepo.server.runtime.RepositoryRuntimeRegistry;
 import com.github.klboke.kkrepo.server.security.AuthenticatedSubject;
 import com.github.klboke.kkrepo.server.security.ForwardedHeaderPolicy;
 import com.github.klboke.kkrepo.server.security.NexusLegacyUiCompatibility;
@@ -61,7 +59,7 @@ class MavenBrowseLinkTest {
 
   private final RepositoryDao repositories = mock(RepositoryDao.class);
   private final BrowseNodeDao nodes = mock(BrowseNodeDao.class);
-  private final MavenHtmlListingService listing = new MavenHtmlListingService(
+  private final RepositoryHtmlListingService listing = new RepositoryHtmlListingService(
       repositories, nodes, mock(AssetDao.class), mock(ComponentDao.class));
   private RepositorySecurityFilter filter;
 
@@ -150,13 +148,11 @@ class MavenBrowseLinkTest {
     MavenHostedService hosted = mock(MavenHostedService.class);
     when(hosted.get(any(), any(), anyBoolean())).thenAnswer(invocation -> {
       requested.set(invocation.<MavenPath>getArgument(1).path());
-      return MavenResponse.noBody(200);
+      return RepositoryResponse.noBody(200);
     });
-    Object[] services = new Object[35];
-    services[0] = hosted;
-    services[33] = new ForwardedHeaderPolicy("");
     RepositoryProtocolController controller = RepositoryProtocolControllerTestSupport.controller(
-        new RepositoryRuntimeRegistry(repositories, 0), services);
+        new RepositoryRuntimeRegistry(repositories, 0), new ForwardedHeaderPolicy(""),
+        services -> services.hosted = hosted);
     open(link, (request, response) -> controller.get("maven", (HttpServletRequest) request));
     return requested.get();
   }

@@ -18,9 +18,8 @@ import com.github.klboke.kkrepo.plugin.api.RepositoryKind;
 import com.github.klboke.kkrepo.plugin.api.RepositoryPolicy;
 import com.github.klboke.kkrepo.plugin.api.RepositoryRequest;
 import com.github.klboke.kkrepo.plugin.api.RepositoryResponse;
-import com.github.klboke.kkrepo.server.maven.RepositoryRuntime;
-import com.github.klboke.kkrepo.server.maven.RepositoryRuntimeRegistry;
-
+import com.github.klboke.kkrepo.server.runtime.RepositoryRuntime;
+import com.github.klboke.kkrepo.server.runtime.RepositoryRuntimeRegistry;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
