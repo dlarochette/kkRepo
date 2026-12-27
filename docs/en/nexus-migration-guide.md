@@ -4,6 +4,23 @@ This document describes prerequisites, execution order, incremental migration, a
 
 kkrepo is compatible with Nexus's `/repository/<repo>/...` URL layout, client protocol behavior, and permission/authentication model. After migration, only point the original Nexus domain to kkrepo. Maven, npm, PyPI, Go, Helm, Cargo/Rust, Dart/Pub, Composer/PHP, Terraform, Swift Package Registry, Ansible Galaxy, Conda, APT/Debian, Alpine/APK, R/CRAN, NuGet, RubyGems, Yum, and other migrated non-Docker client configurations do not need to change. Docker / OCI uses Registry HTTP API V2 `/v2/...` routes; preserve repository names and connector/path-based routing when cutting Docker clients over.
 
+## Reusing Nexus Terraform configuration
+
+For configurations managed with `sonatype-nexus-community/sonatyperepo`, keep the provider
+and resource addresses. The [tested subset and examples](../../compat-test/nexus-management-mapping.md)
+cover provider 1.23.0 and 1.24.0. Terraform manages configuration only. Migrate the artifact data separately.
+
+1. Pause automated applies and back up state securely. Check the target names, store types,
+   role grants and reverse proxy headers. Pre-create matching cleanup policies for each
+   format. Changing policy assignments pauses scheduled cleanup until an administrator
+   reviews the targets and enables the schedule again.
+2. Use a separate local working directory and state. Copy the source state or import the
+   existing target objects. Configure the provider for kkRepo and supply write-only secrets
+   separately. Local users have the Nexus source `default`.
+3. Run a normal `terraform plan -detailed-exitcode`. Review any creation, replacement or
+   deletion before changing automation. Resume only after the migrated configuration
+   produces the expected plan. An unchanged configuration should return exit code 0.
+
 ## Repository Data Scope And Format Boundaries
 
 - **Default scope:** Repository-data migration scans hosted repositories by default. To migrate a source proxy repository kept as historical backup data or upstream cache data, explicitly add its name under `Optional proxy repositories` on the migration page.
@@ -158,6 +175,12 @@ Migration tasks, repository scan cursors, asset states, and failure information 
 - If real blob data migration is interrupted, click `Sync packages` again to continue unfinished items.
 - After fixing failed assets, click `Retry failed` to enqueue them again, then run `Sync packages`.
 
+Metadata sync saves the cursor and counters together after each page and reconciles the repository on the final page. Incremental sync can advance through pages with no changes. A late page from another replica cannot overwrite a newer cursor.
+
+Workers renew active downloads every 100 seconds using the database clock. Leases expire five minutes after the last renewal. After a worker stops, click `Sync packages` again after that interval if assets still appear in progress. The next queue scan marks an expired final attempt as failed so you can requeue it with `Retry failed`.
+
+Clicking `Sync packages` again validates the target repositories and resumes work without rewriting an already enabled job. Replicas claim separate assets in the shared database. Each success or final failure updates the repository counters in the same transaction as the asset. The worker reconciles the counters when the queue drains or failed assets are requeued.
+
 Migration is designed to be interruptible and resumable. Completed items remain completed when resuming a job; new jobs refresh discovered npm packuments as described above.
 
 ## Domain Cutover
@@ -173,6 +196,8 @@ After cutover, keep the source Nexus for an observation period, and disable sour
 Before migrating from Nexus to kkrepo, the source Nexus must allow temporary Groovy scripts to be created and executed through the Script REST API.
 
 The kkrepo migration flow temporarily creates scripts on the source Nexus to compensate for data that regular Nexus REST APIs cannot directly read, such as local user password hashes, API key compatibility information, and hosted repository asset pagination discovery. After script execution completes, kkrepo attempts to delete the temporary scripts.
+
+Format API keys (npm, NuGet, RubyGems, Cargo, Pub and similar) are migrated. Nexus Repository Pro user tokens (User Token Realm, a licensed feature) are not migrated by this version; preflight and the migration report list the affected users and token count and mark the migration incomplete. If the source has a pre-3.71 `user_token` table that the export cannot read, the token count is reported as unknown (unverified) and the migration is likewise marked incomplete. Only the Nexus schema is checked for that table. Its owners are listed only when they match a source user, because Nexus can store them encrypted; other owners are marked unverified. After cutover users generate a new kkrepo user token in Browse under **My Token**. Carrying Pro tokens over is tracked separately.
 
 ### Applicability
 

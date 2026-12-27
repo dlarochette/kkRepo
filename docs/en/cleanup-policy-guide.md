@@ -10,20 +10,34 @@ The Chinese version is available in the
 
 ## Capability Boundaries
 
-- Cleanup policies support every current repository format and can target hosted and proxy
-  repositories. Group repositories are not selectable because they do not own an independent set
-  of cleanup subjects; select their hosted or proxy members instead.
+- Cleanup policies can target hosted and proxy repositories for every format except Git LFS and OHPM.
+  To clean content served by a group, select the hosted or proxy members that own it.
 - One policy can target up to 100 repositories of one format. A repository can belong to multiple
   policies, and every policy can use its own rules and schedule.
 - Cleanup operates on a complete logical artifact version, not an arbitrary blob or file. The
   format-specific delete path also updates generated metadata, indexes, and caches.
-- Try Run, manual execution, and scheduled execution are available for all current formats. The
+- Try Run, manual execution, and scheduled execution are available for supported formats. The
   **Keep newest versions** rule is available only where kkRepo has a validated protocol version
   comparator: Maven, Cargo/Rust, Dart/Pub, Terraform, Swift Package Registry, Ansible Galaxy,
-  Conda, APT/Debian, Alpine/APK, and R/CRAN. Docker instead supports retention by manifest
-  publication/update time, separately for each image name.
+  Go, Conan, Conda, npm, PyPI, Helm, NuGet, APT/Debian, Alpine/APK, and R/CRAN.
+  Docker ranks manifests by publication/update time within each image name.
 - Actual execution is irreversible. kkRepo does not currently provide a cleanup-specific restore
   window, so keep a tested database and blob-store backup before enabling deletion in production.
+
+For npm, PyPI, Helm and NuGet, **Release type** limits both the candidates and the versions counted
+towards the minimum. For example, create one npm policy with `releaseType: RELEASE` and
+`retainCount: 10`, and another with `releaseType: PRERELEASE` and `publishedOlderThanDays: 14`.
+PyPI uses PEP 440 (including dev releases), Helm uses chart versions, and NuGet supports four-part
+versions. Saving a policy rejects unknown fields and rules unavailable for the selected format.
+During a rolling upgrade, older workers reject policies that use a new release or tag filter.
+
+With **Matching tags only**, set a glob such as `ci-*` in `tagPattern`. Publication age then uses the
+tag's update time. Deleting a tag leaves the digest and its aliases accessible. A
+`protectedTagPattern` such as `prod*` takes precedence for individual tags. In manifest mode any
+matching alias protects the entire digest. An active `DOCKER_TAG` subject protection also keeps
+the entire manifest and its aliases, even when the policy has no protected tag pattern. In tag-only
+mode, other unprotected aliases remain eligible. Run details show the selected rules and tag-only
+candidates estimate zero reclaimed bytes.
 
 For Conda, one cleanup subject is one complete channel/subdir/name/version/build package. **Keep newest versions** uses Conda VersionOrder within each `(channel, subdir, name)` family and preserves every build of a retained version. Hosted deletion writes a tombstone and advances the channel revision so repodata, channeldata, Browse, Search, and group bindings rebuild consistently. Proxy cleanup removes only the local cached package asset while retaining validated upstream inventory for the next fetch.
 
@@ -95,7 +109,7 @@ SNAPSHOT files, and release-triggered cleanup are excluded.
   deletions by retiring replicas. `SNAPSHOT_INDEX_WARMING_UP` prevents deletion until both passes finish. New
   server writes and migrations maintain the index in the same transaction as their assets.
 - Scan/delete counters count **builds**. Keyset cursors resume inside a large family. Each scan
-  reads at most 20,000 candidate assets and 64 metadata documents; a build with more than 4,096 files is held and reported as
+  reads at most 20,000 candidate files. A build with more than 4,096 files is held and reported as
   `oversized_build`. Run details report aggregate reasons such as `newest`, `recent_write`,
   `metadata_or_latest_classifier`, and `metadata_unavailable`.
 
@@ -109,7 +123,7 @@ its schedule. Existing repository/component/asset protection rules also protect 
 | --- | --- |
 | **Name/path pattern** | Optional scope filter. **Wildcard** matches the whole name or displayed coordinate/path and supports `*` and `?`; **Regular expression** uses kkRepo's validated regular-expression matcher. A pattern does not make an artifact eligible by itself. |
 | **Published older than (days)** | Selects a subject only when its format-specific publication/update watermark is older than the configured age at the start of the run. |
-| **Last downloaded older than (days)** | Selects a subject only when it has a recorded download watermark older than the configured age. Artifacts without a download timestamp are skipped. |
+| **Last downloaded older than (days)** | Compares the last recorded download with the age limit. New policies use the last update for files with no recorded download by default. |
 | **Keep newest versions** | Protects the newest `N` versions inside each package or module family using its protocol comparator. Docker uses manifest publication/update time per image name. `0` disables the count floor; unsupported formats disable the field. |
 
 At least one deletion criterion is required: publication age, last-download age, or version
@@ -122,18 +136,30 @@ whose publication and last-download watermarks are both old enough.
 
 ### Last-Download Watermarks
 
-Last-download retention is available for every current format and follows these rules:
+For an Alpine proxy with a seven-day rule, a package cached months ago and downloaded yesterday
+stays in the cache. A package with no recorded downloads can qualify once both its last update and
+the start of tracking are old enough. With the default safety lag, allow seven days and five minutes
+after tracking starts. This applies to all formats that support automatic cleanup.
 
 - A successful, authorized external `GET` records usage. `HEAD`, rejected requests, and internal
   scanner reads do not update the watermark.
 - A download through a group is attributed to the hosted or proxy repository that actually served
   the artifact, so a policy on that member sees the correct usage.
-- When a subject contains several assets, the newest asset watermark protects the whole logical
-  subject.
+- **Use the last update when no download is recorded** is on for new policies with a download
+  age. Existing policies keep their behavior until you opt in. With this option off, only recorded
+  downloads count, and items with no recorded download are skipped. Changing the option pauses the
+  schedule. Review **Try Run** before enabling it again.
+- With the option on, each file uses its own download time or, if missing, its last update. The
+  newest of these times protects the whole component. If a file has neither time, the component
+  stays. Docker uses the manifest download and falls back to the tag update in tag mode or the
+  latest manifest or alias update in manifest mode. Maven SNAPSHOT build mode keeps its separate
+  build-level rule.
+- Browse shows **Last downloaded** or **No recorded download**. Tracking does not reconstruct
+  earlier downloads. **Try Run** shows the time used for each match and labels it **Last updated**
+  or **Last downloaded**. The fallback never writes a download record.
 - Tracking starts automatically when a repository is targeted by a policy with a last-download
   rule. Until the configured observation period plus the safety lag has elapsed, runs report the
-  usage tracker as warming up and do not select subjects from that repository. This avoids deleting
-  old content before kkRepo has observed a complete usage window.
+  usage tracker as warming up, skip the scan and leave the repository cursor in place.
 
 ## Create a Policy
 
@@ -163,6 +189,27 @@ The time zone is part of the schedule rather than a display preference. It keeps
 local execution time stable when application replicas run in another zone and applies daylight
 saving transitions according to the selected IANA zone.
 
+## Execution limits
+
+Set **Execution limits** when creating or editing a policy. Each repository gets its own
+limits on every run. Changing a limit pauses the schedule. Review a Try Run before re-enabling it.
+
+| Limit | Default | Range | What it controls |
+| --- | ---: | ---: | --- |
+| Scan limit | 1,000 | 1–10,000 | Maximum items inspected, including items that are kept. |
+| Delete limit | 100 | 1–1,000 | Maximum matching items deleted during execution. Try Run never deletes items. |
+| SNAPSHOT metadata limit | 64 | 1–512 | Maximum distinct Maven SNAPSHOT families checked for metadata during a scan. Only shown for Maven snapshot builds. |
+
+Builds with the same group, artifact and base SNAPSHOT version share a metadata lookup within
+one scan. A missing metadata file still counts as a lookup. If **Run notes** report the metadata
+limit, raising only the scan limit may have no effect. Increasing the metadata limit allows more
+object storage reads per run. The 20,000-file limit still applies.
+
+The API stores the first two limits in `scanLimitPerRepository` and `deleteLimitPerRepository`.
+For `MAVEN_SNAPSHOT_BUILDS`, `criteria.snapshot.metadataScanLimitPerRepository` is optional.
+An omitted value means 64 for both policies and historical runs. Upgrade all replicas before
+setting a different value so every worker understands the new field.
+
 ## Preview with Try Run
 
 Use a Try Run before every new policy and after every material rule or repository change:
@@ -177,14 +224,15 @@ A Try Run never deletes artifacts. It evaluates current repository state from a 
 point and records `WOULD_DELETE` or `KEEP_PROTECTED` decisions. The details dialog shows up to 50
 decisions per repository; the summary counters cover the complete bounded scan.
 
-New policies have a stored scan ceiling of 1,000 subjects per repository. The Try Run dialog can
-lower that value; the server uses the smaller of the requested value and the policy ceiling.
-Policies configured through the management API can use a ceiling up to 10,000. Independently, one
-Try Run can inspect at most 50,000 subjects across all selected repositories.
+The Try Run dialog starts at the saved scan limit. You can lower it for this preview. The server
+applies the smaller of the requested and saved limits. One Try Run can inspect at most 50,000
+subjects across all selected repositories.
 
-If a scan boundary splits a version family, kkRepo excludes that incomplete family from deletion
-decisions and reports the run as truncated. Do not treat `SUCCEEDED_TRUNCATED` as proof that the
-whole repository was evaluated.
+A partial family at the end of a page is deferred. When a family is larger than a whole page,
+execution resumes by component ID across runs. For count-based rules, the cursor carries at most
+N retained component IDs and revisits earlier pages once the newest versions are known. Deletion
+requires N distinct, still-present newer versions. A bounded Try Run reports only what it can prove
+on its page. A truncated result covers part of the repository.
 
 ## Execute Manually
 
@@ -228,7 +276,7 @@ Common run states are:
 | --- | --- |
 | `PENDING` / `RUNNING` | Durable repository work is waiting for or owned by a cleanup worker. |
 | `SUCCEEDED` | Every selected repository completed within the configured bounds. |
-| `SUCCEEDED_TRUNCATED` | The scan limit was reached. Results cover only the bounded range, and an incomplete version family was excluded. |
+| `SUCCEEDED_TRUNCATED` | The scan stopped at an item, metadata or file limit. Later pages can contain further matches. |
 | `PARTIAL_LIMIT_REACHED` | Execution reached at least one repository's delete limit. Remaining eligible content can be handled by later runs. |
 | `PARTIAL` | Some repository or subject operations failed while other work completed. Inspect the detail error and retry after fixing the cause. |
 | `FAILED` | The run could not complete successfully. |
@@ -275,9 +323,9 @@ ownership intentional and use run snapshots when investigating results.
 | Symptom | What to check |
 | --- | --- |
 | No repositories appear in the picker | Confirm that the selected format matches and that the repository is hosted or proxy, not group. |
-| Try Run reports zero matches | Check that all configured age rules match, the pattern matches the artifact name or displayed path, retained versions are outside the newest `N`, and last-download tracking is no longer warming up. Artifacts without a download timestamp are skipped by a last-download rule. |
+| Try Run reports zero matches | Check that all configured age rules match, the pattern matches the artifact name or displayed path, retained versions are outside the newest `N`, and last-download tracking is no longer warming up. For an older policy, check whether the option to use the last update is enabled. |
 | Policy remains `PAUSED` | New policies and materially edited policies require **Enable schedule** from the actions menu. A Cron expression alone does not activate execution. |
-| Run is `SUCCEEDED_TRUNCATED` | The scan limit bounded the result. Increase the policy scan ceiling through the management API if appropriate, or narrow the target/pattern before drawing conclusions. |
+| Run is `SUCCEEDED_TRUNCATED` | Check **Run notes** for the limiting factor. Adjust the corresponding setting in **Execution limits** if appropriate, or let subsequent executions continue the scan. |
 | Run is `PARTIAL_LIMIT_REACHED` | The delete safeguard was reached. Review the committed decisions, then run again or wait for the next schedule. |
 | Run is `PARTIAL` or `FAILED` | Open **View** and inspect each repository error. Common causes include an offline target repository, blob-store failure, or a format metadata update failure. |
 | Repository content is gone but storage usage has not dropped | Wait for the Blob GC grace period and check the Blob GC backlog and errors in the [Monitoring and Observability Guide](monitoring-observability-guide.md). |

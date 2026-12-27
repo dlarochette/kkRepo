@@ -22,7 +22,11 @@ class AdminSecurityScanningCapabilityContractTest {
     assertTrue(index.contains("id=\"security-scan-capability-content\""));
     assertTrue(index.contains("aria-disabled=\"true\" inert"));
     assertTrue(javascript.contains("applySecurityScanDeploymentState"));
-    assertTrue(javascript.contains("securityScanState.summary?.deploymentEnabled === true"));
+    assertTrue(javascript.contains("securityScanState.deploymentEnabled === true"));
+    assertTrue(javascript.contains("/internal/security/scanning/capability"));
+    assertTrue(javascript.indexOf("applySecurityScanDeploymentState(securityScanState.deploymentEnabled")
+        < javascript.indexOf("fetchJson(\"/internal/security/scanning/summary"));
+    assertFalse(javascript.contains("securityScanState.summary?.deploymentEnabled"));
     assertTrue(javascript.contains("content.inert = !available"));
     assertTrue(javascript.contains("control.disabled = true"));
     assertTrue(javascript.contains("banner.hidden = available"));
@@ -34,9 +38,7 @@ class AdminSecurityScanningCapabilityContractTest {
     assertTrue(javascript.contains("KKREPO_SECURITY_SCANNING_ENABLED=true"));
     assertTrue(css.contains(".security-scan-capability-banner[hidden]"));
     assertTrue(css.contains(".is-deployment-disabled .security-scan-capability-content"));
-    assertTrue(css.contains("margin: 0 24px 16px"));
     assertTrue(css.contains(".security-scan-panel > .nx-table-frame"));
-    assertTrue(css.contains("margin-right: 16px"));
   }
 
   @Test

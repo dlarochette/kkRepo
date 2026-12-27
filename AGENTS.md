@@ -26,6 +26,14 @@
 
 `CHANGELOG.md` 仅在发版时统一更新。多个并行 PR 向同一个 `## Unreleased` 段落追加内容，即使代码逻辑互不相关，也容易产生合并冲突，增加重复解决冲突和重新验证的成本。因此，普通功能、修复和文档 PR 不新增或维护该段落；变更说明写入各自的 PR 描述，发版时根据已合并 PR 统一整理到对应版本。
 
+### 界面选择器规范
+
+- Admin、Browse 和共享登录界面禁止直接展示浏览器原生下拉框，包括静态页面、弹窗及 JavaScript 动态生成的表单。单选统一复用 `admin-ui/src/main/ui/shared/picker.js` 和 `picker.css`，例如 `<kk-picker><select id="example" hidden><option value="a">A</option></select></kk-picker>`。已有专用选择器可继续使用。原生 `select` 仅限隐藏在组件内部承载选项、表单值及校验。
+- 允许自由输入的建议列表使用 `<input data-suggestions="options-id" role="combobox" aria-autocomplete="list" aria-expanded="false">`，以同名 `datalist` 提供数据。禁止使用原生 `input[list]`。新场景优先扩展共享组件。
+- 日期时间字段统一复用 `admin-ui/src/main/ui/shared/date-time.js` 和 `date-time.css`，使用 `.date-time-field` 包裹带标签的文本输入框并调用 `bindDateTime`。禁止使用浏览器原生日期、时间、月份或周选择器。保留手动输入、清空和键盘操作，明确区分本地日期时间与 UTC 时间点，验证时区和范围边界。
+- Admin、Browse 的文件和目录选择统一复用 `admin-ui/src/main/ui/shared/file-picker.js` 的 `uploadFileField` 和 `bindUploadFilePickers`。保留底层文件输入框的 `accept`、`required` 和键盘操作。目录选择使用 `webkitdirectory` 并保留相对路径。增删文件行时保留其余行的输入节点，避免丢失已选文件。
+- 修改选择器后验证键盘选择、Esc 取消、焦点、禁用和必填状态、动态选项、表单重置、国际化和窄屏布局。运行 `mvn -pl admin-ui,browse-ui -am test` 检查两个界面的构建产物。
+
 ## 兼容性工作流
 
 对每个协议功能：
@@ -43,30 +51,32 @@
 
 ## 模块职责
 
+下列路径相对项目根目录。协议规则位于 `protocols/<format>/spec`，服务和路由位于 `protocols/<format>/runtime`。Raw 只有运行时模块。应用服务按职责放在 `management/` 下，根 POM 直接声明各子模块。
+
 - `core`：repository、component、asset、blob、metadata、协议抽象和共享鉴权契约。
-- `storage-s3`：OSS/S3 blob 存储适配器。默认引擎是兼容 AWS S3 SDK 的访问方式；阿里云 OSS 部署使用 OSS Native SDK 引擎。
-- `storage-azure`：Azure Blob Storage 适配器。优先使用 managed identity 和 workload identity 等无密钥凭据；大文件上传使用 block blob 协议。
-- `storage-file`：本地/测试用 blob 存储适配器，只用于开发和测试替换，不作为必须的生产运行时依赖。
+- `storage/s3`：OSS/S3 blob 存储适配器。默认引擎是兼容 AWS S3 SDK 的访问方式；阿里云 OSS 部署使用 OSS Native SDK 引擎。
+- `storage/azure`：Azure Blob Storage 适配器。优先使用 managed identity 和 workload identity 等无密钥凭据；大文件上传使用 block blob 协议。
+- `storage/file`：本地/测试用 blob 存储适配器，只用于开发和测试替换，不作为必须的生产运行时依赖。
 - `cache`：进程内 TTL 缓存抽象和实现，用于可重建的节点本地热缓存、negative cache 和 per-pod 限流计数。
-- `protocol-maven`：Maven 仓库行为。
-- `protocol-npm`：npm 仓库行为。
-- `protocol-pypi`：PyPI 仓库行为。
-- `protocol-go`：兼容 Go module proxy 的行为。
-- `protocol-helm`：Helm chart 仓库行为。
-- `protocol-cargo`：Cargo sparse registry、publish、index 和 crate 行为。
-- `protocol-pub`：Dart / Flutter Pub hosted repository 行为。
-- `protocol-composer`：Composer 2 repository metadata、dist、hosted、proxy 和 group 行为。
-- `protocol-terraform`：Terraform Module/Provider Registry path、metadata、版本、平台和 checksum 行为。
-- `protocol-swift`：Swift Package Registry v1 path、media type、identity、SemVer、release metadata、Link 和 problem details 行为。
-- `protocol-docker`：Docker Registry HTTP API V2 和 OCI 行为。
-- `protocol-nuget`：NuGet 仓库行为。
-- `protocol-rubygems`：RubyGems 仓库行为。
-- `protocol-yum`：Yum 仓库行为。
+- `protocols/maven/spec`：Maven 仓库行为。
+- `protocols/npm/spec`：npm 仓库行为。
+- `protocols/pypi/spec`：PyPI 仓库行为。
+- `protocols/go/spec`：兼容 Go module proxy 的行为。
+- `protocols/helm/spec`：Helm chart 仓库行为。
+- `protocols/cargo/spec`：Cargo sparse registry、publish、index 和 crate 行为。
+- `protocols/pub/spec`：Dart / Flutter Pub hosted repository 行为。
+- `protocols/composer/spec`：Composer 2 repository metadata、dist、hosted、proxy 和 group 行为。
+- `protocols/terraform/spec`：Terraform Module/Provider Registry path、metadata、版本、平台和 checksum 行为。
+- `protocols/swift/spec`：Swift Package Registry v1 path、media type、identity、SemVer、release metadata、Link 和 problem details 行为。
+- `protocols/docker/spec`：Docker Registry HTTP API V2 和 OCI 行为。
+- `protocols/nuget/spec`：NuGet 仓库行为。
+- `protocols/rubygems/spec`：RubyGems 仓库行为。
+- `protocols/yum/spec`：Yum 仓库行为。
 - `security-scan`：安全扫描领域模型、指纹、状态机、扫描器契约和下载策略判定。
 - `scanner-adapter`：隔离运行 Syft/Grype 的无状态扫描适配器；不得挂载 Docker socket，也不持有任务真相。
-- `persistence-jdbc`：通用制品变更 outbox、通用 Blob 引用、共享 DAO 契约与双数据库 JDBC 实现；asset 写入路径不得依赖安全扫描表。
-- `persistence-mysql`：MySQL dialect、Flyway migration 和数据库 contract test。
-- `persistence-postgresql`：PostgreSQL dialect、Flyway migration 和数据库 contract test。
+- `persistence/jdbc`：通用制品变更 outbox、通用 Blob 引用、共享 DAO 契约与双数据库 JDBC 实现；asset 写入路径不得依赖安全扫描表。
+- `persistence/mysql`：MySQL dialect、Flyway migration 和数据库 contract test。
+- `persistence/postgresql`：PostgreSQL dialect、Flyway migration 和数据库 contract test。
 - `migration-nexus`：Nexus 迁移和校验工具。
 - `admin-ui`：由 Spring Boot 服务提供的静态运维管理控制台。
 - `browse-ui`：由 Spring Boot 服务提供的用户侧仓库浏览器。
@@ -78,7 +88,7 @@
 - 大 blob 只存储在对象存储中：OSS/S3 兼容存储或 Azure Blob Storage。MySQL 只存储元数据、状态、索引和引用。
 - 协议逻辑不要放在 controller 中。Controller 应委托给协议适配器。
 - 存储代码必须位于接口之后，以便 OSS、S3、Azure 和本地测试存储可以互换。
-- Blob store 的运行时访问是可插拔的：新增后端时，在 `storage-*` 模块中实现 `BlobStoreProvider`，不要在 `BlobStorageRegistry` 或其它运行时代码中按 store 类型分支。`BlobStoresController` 中的管理 API 仍按后端分别处理请求映射、校验和健康检查；新增后端时需要同步扩展这些逻辑。
+- Blob store 的运行时访问是可插拔的：新增后端时，在 `storage/` 下的模块中实现 `BlobStoreProvider`，不要在 `BlobStorageRegistry` 或其它运行时代码中按 store 类型分支。`BlobStoresController` 中的管理 API 仍按后端分别处理请求映射、校验和健康检查；新增后端时需要同步扩展这些逻辑。
 - 对 path、package、version、asset、token 和 permission identity 使用 MySQL 事务和显式唯一约束。
 - 把迁移视为幂等的产品功能，而不是一次性脚本。
 - 每个迁移步骤都应支持 dry-run、resume、checksum 校验和报告。

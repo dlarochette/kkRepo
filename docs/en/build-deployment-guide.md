@@ -40,7 +40,7 @@ curl -fsSL https://raw.githubusercontent.com/klboke/kkrepo/main/scripts/quicksta
   | KKREPO_RUNTIME=native KKREPO_DATABASE_TYPE=postgresql bash
 ```
 
-`KKREPO_RUNTIME=jvm` selects `ghcr.io/klboke/kkrepo:1.4.0`, while `KKREPO_RUNTIME=native` selects `ghcr.io/klboke/kkrepo:1.4.0-native`. Both are published for Linux `amd64` and `arm64`. An explicit `KKREPO_IMAGE_TAG` overrides the runtime's default tag.
+`KKREPO_RUNTIME=jvm` selects `ghcr.io/klboke/kkrepo:1.8.1`, while `KKREPO_RUNTIME=native` selects `ghcr.io/klboke/kkrepo:1.8.1-native`. Both are published for Linux `amd64` and `arm64`. An explicit `KKREPO_IMAGE_TAG` overrides the runtime's default tag.
 
 The script prints each step and:
 
@@ -59,9 +59,11 @@ curl -fsSLO https://raw.githubusercontent.com/klboke/kkrepo/main/scripts/quickst
 bash quickstart.sh
 ```
 
+To disable GitHub version checks on MySQL or PostgreSQL, run `KKREPO_VERSION_UPDATE_ENABLED=false bash quickstart.sh` on first setup. Quickstart saves the setting in `.env` and defaults to `true`. For an existing installation, edit `.env` and rerun Quickstart with an image that supports the setting. A shell override applies only to that run.
+
 By default, it starts:
 
-- The JVM runtime from `ghcr.io/klboke/kkrepo:1.4.0`
+- The JVM runtime from `ghcr.io/klboke/kkrepo:1.8.1`
 - MySQL 8.0
 - A `kkrepo-health` sidecar that continuously probes application readiness
 - Persistent MySQL and File blob storage volumes for local trials
@@ -164,7 +166,7 @@ Note: a normal `server` module jar does not contain a Spring Boot executable ent
 Pull the latest public release image:
 
 ```bash
-docker pull ghcr.io/klboke/kkrepo:1.4.0
+docker pull ghcr.io/klboke/kkrepo:1.8.1
 ```
 
 You can also use `latest` to follow the latest public release:
@@ -176,7 +178,7 @@ docker pull ghcr.io/klboke/kkrepo:latest
 The Native image is published separately:
 
 ```bash
-docker pull ghcr.io/klboke/kkrepo:1.4.0-native
+docker pull ghcr.io/klboke/kkrepo:1.8.1-native
 docker pull ghcr.io/klboke/kkrepo:native-latest
 ```
 
@@ -388,7 +390,7 @@ WantedBy=multi-user.target
 
 For internal CA certificates on HTTPS S3/MinIO or upstream repositories, see [Custom CA certificates](outbound-tls.md). Set `KKREPO_TLS_CA_CERTIFICATES` to a PEM bundle in either JVM or Native deployments.
 
-For EC2 instance profiles, EKS Pod Identity, and IRSA without static access keys, see [S3 credentials and IAM roles](s3-credentials.md). The guide includes IAM permissions, trust policies, ServiceAccount configuration, and switching existing blob stores to the default AWS credentials chain.
+For keyless storage, see [S3 and OSS credentials](s3-credentials.md). The guide covers EC2 instance profiles, EKS Pod Identity, IRSA, Alibaba Cloud ECS RAM roles and ACK RRSA.
 
 ## Azure Blob Storage
 

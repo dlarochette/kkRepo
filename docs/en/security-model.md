@@ -35,6 +35,10 @@ Supported authentication sources include:
 
 Authentication order and exact behavior depend on the request type. Protocol clients commonly use Basic auth, API keys, or protocol-native token flows. Browser users use sessions after login.
 
+API keys, CLI user tokens and Docker/Conan bearer tokens of LDAP and OIDC users carry the external groups the provider verified at the user's last sign-in. Each use resolves those groups through the provider's current role mappings and same-name setting, so these credentials grant the same repository access as the user's browser session, and a changed mapping applies to them too (API key and user token lookups are cached on each node for up to a minute). A group removed in the directory or IdP stops granting access after the user's next sign-in through that provider. Password logins are served from the Basic credential cache for up to `kkrepo.cache.basic-auth.ttl-seconds`, so LDAP picks up the change on the first login after that, or immediately on a browser sign-in.
+
+kkRepo does not see an account being disabled in the directory or IdP. Such a user never signs in again, so their API keys, user tokens and Docker/Conan bearer tokens keep the groups from their last sign-in. Deleting their API keys and user token revokes those keys and the bearer tokens issued from them, but a bearer token issued directly from an LDAP password or OIDC sign-in has no key behind it and stays valid until it expires while the kkRepo account is active. For full offboarding, disable or delete the user in kkRepo: that stops all of their keys, user tokens and issued bearer tokens at once.
+
 ## Shared Database State
 
 Security state is stored in the selected MySQL or PostgreSQL database:
@@ -78,7 +82,8 @@ For the Nexus-compatible repository entrypoints, the baseline mapping is:
 | Generic repository `POST`, `PATCH`, or `MKCOL` | `add` |
 | Generic repository `PUT` | `edit` |
 | Generic repository `DELETE` | `delete` |
-| Nexus Components API `POST /service/rest/v1/components` | repository `edit` |
+| Nexus Components API `POST /service/rest/v1/components` | repository `edit`; for Raw and Maven, `edit` on every destination path (see below) |
+| Nexus Assets API under `/service/rest/v1/assets` | `browse` for the list, `read` for one asset, `delete` for the deletion |
 | Manage repository configuration | repository administration privilege |
 | Manage users, roles, realms, blob stores | application/security/blob-store privileges |
 
@@ -100,7 +105,11 @@ target repository.
 Repository permissions and hosted write policy are separate checks. Having
 `edit` permission does not override a repository write policy such as
 `ALLOW_ONCE` or `DENY`; the protocol service still applies its duplicate and
-overwrite rules after authorization. Content selectors continue to restrict
+overwrite rules after authorization. For Raw and Maven Components API uploads, kkrepo computes each
+destination (Raw: `raw.directory` plus the asset filename; Maven: the path of each uploaded
+asset's coordinates) and checks `edit` on every destination before writing, so path-scoped
+content selectors apply as they do to `PUT`; if any destination is denied, the request returns `400` (`Not authorized for
+requested path ...`) and nothing is written, as in Nexus. Content selectors continue to restrict
 the requested path, but asset existence must not be used as a generic
 replacement for the protocol-specific permission mapping above.
 
@@ -114,6 +123,39 @@ Use least-privilege roles for CI users. Avoid granting broad `*` privileges to a
 Anonymous read is persisted in the shared database and disabled by default for new installations. During initial administrator setup, choose whether unauthenticated users may browse and download repository content.
 
 After setup, manage anonymous access through **Security > Anonymous** in the administration UI or the security REST APIs. There is no application property that overrides the persisted setting. Enable anonymous access only when public read behavior is intentional, and review which repositories are readable before exposing the service externally.
+
+When anonymous access is enabled, a repository request that carries no credentials is evaluated as the configured anonymous user. The same repository, format, path and action checks apply as for an authenticated user, so the anonymous user's roles decide every action, not only reads:
+
+- The built-in `nx-anonymous` role grants only `browse`, `read`, search and health-check privileges, so anonymous requests stay read-only by default.
+- To accept credential-free publishing on one hosted repository, grant the anonymous user that repository's privileges only, for example `nx-repository-view-maven2-maven-snapshots-edit`. Generic `PUT` and the Components API require `edit`, so `add` alone is not enough for Maven or Raw deploys. Other repositories remain read-only.
+- Deletion requires the separate `delete` privilege.
+- Repository write policies such as `ALLOW_ONCE` and `DENY` still apply after authorization.
+- If the anonymous user lacks permission for a repository content request such as `PUT /repository/...`, kkrepo returns `401` with the format's authentication challenge so the client can retry with credentials. For Raw or Maven uploads through `POST /service/rest/v1/components`, if any uploaded file's destination is outside the user's `edit` permissions, kkrepo returns `400` before writing any files.
+- Explicit credentials that fail authentication never fall back to the anonymous user.
+- Credential-free `POST /service/rest/v1/components` uploads are authorized the same way. Browsers can send such multipart requests cross-site, so grant anonymous write privileges only on trusted networks.
+- Format-specific authentication flows keep their protocol requirements: npm, Swift and Conan login or token routes, the Docker token flow, and Git LFS and OHPM uploads, which still require credentials.
+
+Prefer named, least-privilege CI credentials for publishing. Use anonymous write privileges only where unauthenticated deploys are intentional, for example while migrating clients that relied on the same Nexus configuration.
+
+### Restrict anonymous access by source
+
+Under **Security > Anonymous**, enter up to 256 entries in **Allowed IPs and CIDRs**, one IPv4 or IPv6 address or CIDR per line. For example, the following list allows one build host and two networks to use the anonymous account.
+
+```text
+192.0.2.10
+198.51.100.0/24
+2001:db8:42::/48
+```
+
+An empty list allows all sources when anonymous access is enabled. Upgrades keep this default. Disabling anonymous access retains the list. Clients outside the list can still use valid credentials. Matching clients inherit only the anonymous account’s permissions, including any granted write access. To expose only `docker-proxy`, assign a role scoped to the required privileges on that repository and remove broader grants. Docker checks the source both when issuing an anonymous token and when accepting it on subsequent requests.
+
+Direct connections use the peer address. Behind a reverse proxy, set `KKREPO_TRUSTED_PROXIES` on each replica to the actual proxy addresses or networks and ensure the proxies set `X-Forwarded-For` correctly. kkRepo walks the chain from right to left and uses the first untrusted address. With a nonempty list, a trusted proxy must supply a verifiable client address for anonymous access. Clients behind NAT may share one source address.
+
+`GET /internal/security/anonymous` returns the `allowedSources` array. When saving with `PUT /internal/security/anonymous/account`, omit the field or send `null` to preserve the list. Send `[]` to clear it. The Nexus-compatible `/service/rest/v1/security/anonymous` endpoint keeps its original fields and preserves the list on updates.
+
+The shared database stores the source list with the anonymous account settings. By default, each replica compiles the list in memory when it loads the security catalog. Anonymous requests and Docker anonymous tokens use the same source rules. Token checks still verify the current account status, identity and roles.
+
+The writer refreshes its catalog after commit. Existing catalog notifications and periodic refresh propagate changes to other replicas, which can briefly use the previous policy. If you disable the security catalog cache, each request reads and parses the configuration from the database. Upgrade every replica before enabling a restriction because older versions do not enforce it.
 
 ## API Keys And Tokens
 
@@ -223,8 +265,28 @@ KKREPO_OUTBOUND_ALLOWED_HOSTS=
 
 Only allow internal upstream hosts when required. This helps reduce SSRF-style risk from misconfigured proxy repositories.
 
+**Admin → System → Proxy Settings** configures an optional shared HTTP or SOCKS5 proxy
+for upstream requests from proxy repositories. A repository may use system settings, use its own
+proxy, or connect directly. Without a saved mode, an existing repository keeps its current route:
+a configured repository proxy is used and an unconfigured repository connects directly.
+
+The Nexus-compatible API has no outbound mode field. A new proxy repository created through
+that API inherits the system proxy if it is enabled at creation time. A later Nexus update
+preserves the saved route. With the internal API, omitting the mode and repository proxy
+keeps a new repository direct. This also supports the standalone `*` redirect option.
+
+Each replica can cache the ordered membership of a group without saving system proxy credentials.
+When a repository or group inherits the system proxy, one database read supplies the current
+settings for all inheriting members in that resolution. The next resolution sees changes to
+the proxy, bypass hosts or credentials without waiting for the repository cache to expire.
+
+The repository usage panel shows which repositories inherit the system proxy. Review the route
+preview before switching repositories in bulk. A bypass entry matches an exact hostname or
+subdomains such as `*.example.com`; it applies only to repositories using system settings and is
+checked at each redirect. Switching modes preserves the repository's saved proxy credentials.
+
 Direct outbound requests are resolved locally and pinned to policy-approved IP addresses. When a
-repository has an explicit HTTP or SOCKS5 outbound proxy, the upstream hostname is instead sent to
+repository uses an HTTP or SOCKS5 outbound proxy, the upstream hostname is instead sent to
 that proxy for resolution so proxy DNS rules and hostname-based routing remain effective. Treat the
 configured proxy as a trusted egress boundary: by default kkrepo still rejects explicit private IP
 targets and local-only names, but it cannot inspect the IP address returned by DNS inside the proxy.

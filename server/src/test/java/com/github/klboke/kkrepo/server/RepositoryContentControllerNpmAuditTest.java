@@ -10,12 +10,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.klboke.kkrepo.core.RepositoryFormat;
 import com.github.klboke.kkrepo.core.RepositoryType;
-import com.github.klboke.kkrepo.persistence.jdbc.api.RepositoryDao;
 import com.github.klboke.kkrepo.persistence.jdbc.api.model.RepositoryRecord;
-import com.github.klboke.kkrepo.server.maven.MavenErrorAdvice;
-import com.github.klboke.kkrepo.server.maven.MavenResponse;
-import com.github.klboke.kkrepo.server.maven.RepositoryRuntimeRegistry;
-import com.github.klboke.kkrepo.server.npm.NpmTokenService;
+import com.github.klboke.kkrepo.server.npm.NpmErrorAdvice;
+import com.github.klboke.kkrepo.server.security.NpmTokenOperations;
+import com.github.klboke.kkrepo.server.routing.RepositoryErrorAdvice;
+import com.github.klboke.kkrepo.server.runtime.RepositoryResponse;
+import com.github.klboke.kkrepo.server.runtime.RepositoryRuntimeRegistry;
 import com.github.klboke.kkrepo.server.support.dao.RepositoryDaoAdapter;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
@@ -32,36 +32,24 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 class RepositoryContentControllerNpmAuditTest {
 
   @Test
-  void npmAdvisoriesBulkReturnsEmptyCompatibilityResponse() {
+  void npmAuditRequestsFailWithAJsonErrorInsteadOfAnEmptyReport() throws Exception {
     FakeRepositoryDao repositories = new FakeRepositoryDao();
     repositories.repository(repository("npm-example", RepositoryFormat.NPM, RepositoryType.GROUP));
-    RepositoryProtocolController controller = controller(repositories);
-    MockHttpServletRequest request = new MockHttpServletRequest(
-        "POST", "/repository/npm-example/-/npm/v1/security/advisories/bulk");
+    MockMvc mvc = MockMvcBuilders
+        .standaloneSetup(controller(repositories))
+        .setControllerAdvice(new RepositoryErrorAdvice(), new NpmErrorAdvice())
+        .build();
 
-    ResponseEntity<?> response = controller.post("npm-example", request);
-
-    assertEquals(200, response.getStatusCode().value());
-    assertEquals(Map.of(), response.getBody());
-  }
-
-  @Test
-  @SuppressWarnings("unchecked")
-  void npmAuditQuickReturnsEmptyAuditReport() {
-    FakeRepositoryDao repositories = new FakeRepositoryDao();
-    repositories.repository(repository("npm-example", RepositoryFormat.NPM, RepositoryType.GROUP));
-    RepositoryProtocolController controller = controller(repositories);
-    MockHttpServletRequest request = new MockHttpServletRequest(
-        "POST", "/repository/npm-example/-/npm/v1/security/audits/quick");
-
-    ResponseEntity<?> response = controller.post("npm-example", request);
-
-    assertEquals(200, response.getStatusCode().value());
-    Map<String, Object> body = (Map<String, Object>) response.getBody();
-    assertEquals(List.of(), body.get("actions"));
-    assertEquals(Map.of(), body.get("advisories"));
-    assertEquals(List.of(), body.get("muted"));
-    assertEquals(0, ((Map<String, Object>) body.get("metadata")).get("totalDependencies"));
+    for (String path : List.of("advisories/bulk", "audits/quick", "audits")) {
+      var response = mvc.perform(post("/repository/npm-example/-/npm/v1/security/" + path)
+              .contentType(MediaType.APPLICATION_JSON)
+              .content("{}"))
+          .andExpect(status().isBadRequest())
+          .andReturn().getResponse();
+      assertEquals(
+          Map.of("success", false, "error", "npm audit is not supported by this repository"),
+          new ObjectMapper().readValue(response.getContentAsByteArray(), Map.class));
+    }
   }
 
   @Test
@@ -70,7 +58,7 @@ class RepositoryContentControllerNpmAuditTest {
     repositories.repository(repository("npm-example", RepositoryFormat.NPM, RepositoryType.HOSTED));
     MockMvc mvc = MockMvcBuilders
         .standaloneSetup(controller(repositories))
-        .setControllerAdvice(new MavenErrorAdvice())
+        .setControllerAdvice(new RepositoryErrorAdvice(), new NpmErrorAdvice())
         .build();
 
     mvc.perform(post("/repository/npm-example/-/v1/login")
@@ -90,9 +78,9 @@ class RepositoryContentControllerNpmAuditTest {
     FakeRepositoryDao repositories = new FakeRepositoryDao();
     repositories.repository(repository("npm-example", RepositoryFormat.NPM, RepositoryType.HOSTED));
     byte[] logoutJson = "{\"ok\":\"true\"}".getBytes(StandardCharsets.UTF_8);
-    NpmTokenService tokenService = mock(NpmTokenService.class);
+    NpmTokenOperations tokenService = mock(NpmTokenOperations.class);
     when(tokenService.logout(any()))
-        .thenReturn(MavenResponse.ok(
+        .thenReturn(RepositoryResponse.ok(
             new ByteArrayInputStream(logoutJson), logoutJson.length, "application/json", null, null));
     RepositoryProtocolController controller = controller(repositories, tokenService);
     MockHttpServletRequest request = new MockHttpServletRequest(
@@ -111,9 +99,9 @@ class RepositoryContentControllerNpmAuditTest {
     repositories.repository(repository("npm-example", RepositoryFormat.NPM, RepositoryType.HOSTED));
     byte[] tokenJson = "{\"token\":\"NpmToken.generated-token\"}"
         .getBytes(StandardCharsets.UTF_8);
-    NpmTokenService tokenService = mock(NpmTokenService.class);
+    NpmTokenOperations tokenService = mock(NpmTokenOperations.class);
     when(tokenService.login(any()))
-        .thenReturn(MavenResponse.ok(
+        .thenReturn(RepositoryResponse.ok(
             new ByteArrayInputStream(tokenJson), tokenJson.length, "application/json", null, null)
             .withStatus(201));
     RepositoryProtocolController controller = controller(repositories, tokenService);
@@ -135,22 +123,10 @@ class RepositoryContentControllerNpmAuditTest {
   }
 
   private static RepositoryProtocolController controller(
-      FakeRepositoryDao repositories, NpmTokenService tokenService) {
+      FakeRepositoryDao repositories, NpmTokenOperations tokenService) {
     return RepositoryProtocolControllerTestSupport.controller(
-        new RepositoryRuntimeRegistry(repositories, 0),
-        null, null, null,
-        null, null,
-        null, null,
-        null,
-        null, null, null,
-        null, tokenService,
-        null, null, null,
-        null, null, null,
-        null, null, null,
-        null, null, null,
-        null, null, null,
-        new ObjectMapper(),
-        null);
+        new RepositoryRuntimeRegistry(repositories, 0), null,
+        services -> services.npmToken = tokenService);
   }
 
   private static RepositoryRecord repository(String name, RepositoryFormat format, RepositoryType type) {

@@ -3,12 +3,13 @@ package com.github.klboke.kkrepo.server.docker;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+import com.github.klboke.kkrepo.server.runtime.BlobStorageRegistry;
+import com.github.klboke.kkrepo.server.runtime.RepositoryRuntime;
 import com.github.klboke.kkrepo.core.*;
 import com.github.klboke.kkrepo.persistence.jdbc.api.*;
 import com.github.klboke.kkrepo.persistence.jdbc.api.model.*;
 import com.github.klboke.kkrepo.protocol.docker.*;
 import com.github.klboke.kkrepo.server.cache.AssetMetadataCache;
-import com.github.klboke.kkrepo.server.maven.*;
 import com.github.klboke.kkrepo.server.transaction.TransientTransactionRetry;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -48,12 +49,17 @@ public final class DockerUploadTransactionSmokeChecks {
       fixture.verifyLostAppend(false);
       fixture.verifyLostAppend(true);
       fixture.verifyCancelledCompletion();
+      fixture.verifyWholePutFencesConcurrentChanges();
+      fixture.verifyFinalChunkFencesConcurrentChanges();
+      fixture.verifyFinalChunkRetry();
       fixture.verifyChangedCompletion();
-      fixture.verifyConcurrentCompletion();
+      fixture.verifyConcurrentCompletion(true);
+      fixture.verifyConcurrentCompletion(false);
       fixture.verifyReusableBlobCompletion();
       fixture.verifyDeletedReuseFallback(false);
       fixture.verifyDeletedReuseFallback(true);
       fixture.verifyRollbackAndRetry();
+      fixture.verifySinglePatchRollbackAndRetry();
       fixture.verifyInvalidDigest();
       fixture.verifyOuterTransactionRejected();
     }
@@ -139,7 +145,9 @@ public final class DockerUploadTransactionSmokeChecks {
 
     void verifySlowIo() throws Exception {
       String id = start();
-      append(first, id, "slow-final");
+      // A multi-chunk upload still needs a final storage write.
+      append(first, id, "slow-");
+      append(second, id, "final");
       var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger("com.zaxxer.hikari.pool.ProxyLeakTask");
       var logs = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
       logs.start(); logger.addAppender(logs);
@@ -170,26 +178,107 @@ public final class DockerUploadTransactionSmokeChecks {
     void verifyCancelledCompletion() throws Exception {
       String id = start(); append(first, id, "cancelled");
       int before = objects.size();
-      blocked("blob", () -> complete(first, id, "cancelled"), () -> second.cancel(runtime, id), DockerErrorCode.BLOB_UPLOAD_UNKNOWN);
+      blocked("read-body", () -> complete(first, id, "cancelled"),
+          () -> second.cancel(runtime, id), DockerErrorCode.BLOB_UPLOAD_UNKNOWN);
+      assertNotNull(stores.dockerUploads().listChunks(id).getFirst().blobRef());
       assertEquals("CANCELLED", stores.dockerUploads().findSession(id).orElseThrow().status());
       assertTrue(blobs.findBlob(runtime, digest("cancelled")).isEmpty());
       assertEquals(before, objects.size());
     }
 
+    void verifyWholePutFencesConcurrentChanges() throws Exception {
+      String cancelled = start();
+      int before = objects.size();
+      blocked("blob", () -> first.complete(runtime, cancelled, input("whole"), 5L, null, digest("whole"),
+          "test", "127.0.0.1"), () -> second.cancel(runtime, cancelled), DockerErrorCode.BLOB_UPLOAD_UNKNOWN);
+      assertEquals(before, objects.size());
+      String changed = start();
+      blocked("blob", () -> first.complete(runtime, changed, input("whole"), 5L, null, digest("whole"),
+          "test", "127.0.0.1"), () -> append(second, changed, ""), DockerErrorCode.BLOB_UPLOAD_INVALID);
+      assertEquals(1, stores.dockerUploads().listChunks(changed).size());
+      assertEquals(before + 1, objects.size(), "only the winning zero-byte chunk may survive");
+      assertTrue(blobs.findBlob(runtime, digest("whole")).isEmpty());
+    }
+
+    void verifyFinalChunkFencesConcurrentChanges() throws Exception {
+      String cancelled = start();
+      append(first, cancelled, "old-");
+      int before = objects.size();
+      blocked("read-body", () -> first.complete(runtime, cancelled, input("end"), 3L, "4-6",
+          digest("old-end"), "test", "127.0.0.1"), () -> second.cancel(runtime, cancelled),
+          DockerErrorCode.BLOB_UPLOAD_UNKNOWN);
+      assertEquals(before, objects.size(), "cancelled PUT must discard the unpublished blob");
+      assertTrue(blobs.findBlob(runtime, digest("old-end")).isEmpty());
+
+      String changed = start();
+      append(first, changed, "new-");
+      blocked("read-body", () -> first.complete(runtime, changed, input("end"), 3L, "4-6",
+          digest("new-end"), "test", "127.0.0.1"), () -> append(second, changed, ""),
+          DockerErrorCode.BLOB_UPLOAD_INVALID);
+      assertEquals(before + 2, objects.size(), "only the two PATCH objects may survive");
+      assertTrue(blobs.findBlob(runtime, digest("new-end")).isEmpty());
+      assertEquals(4L, stores.dockerUploads().findSession(changed).orElseThrow().nextOffset());
+    }
+
+    void verifyFinalChunkRetry() {
+      String id = start();
+      append(first, id, "a");
+      append(second, id, "bc");
+      var chunks = stores.dockerUploads().listChunks(id);
+      int before = objects.size();
+      var digest = digest("abcdef");
+      var truncated = assertThrows(DockerProtocolException.class, () -> first.complete(runtime, id,
+          input("de"), 3L, "3-5", digest, "test", "127.0.0.1"));
+      assertEquals(DockerErrorCode.SIZE_INVALID, truncated.code());
+      var error = assertThrows(DockerProtocolException.class, () -> first.complete(runtime, id,
+          input("bad"), 3L, "3-5", digest, "test", "127.0.0.1"));
+      assertEquals(DockerErrorCode.DIGEST_INVALID, error.code());
+      assertEquals(3L, stores.dockerUploads().findSession(id).orElseThrow().nextOffset());
+      assertEquals(chunks, stores.dockerUploads().listChunks(id));
+      assertEquals(before, objects.size());
+      assertTrue(blobs.findBlob(runtime, digest).isEmpty());
+
+      second.complete(runtime, id, input("def"), 3L, "3-5", digest, "test", "127.0.0.1");
+      var completed = stores.dockerUploads().findSession(id).orElseThrow();
+      assertEquals("COMPLETED", completed.status());
+      assertEquals(6L, completed.nextOffset());
+      assertEquals(chunks, stores.dockerUploads().listChunks(id), "only PATCH chunks need cleanup");
+      assertEquals(before + 1, objects.size(), "the final PUT should write just the assembled blob");
+      var blob = blobs.findBlob(runtime, digest).orElseThrow().blob();
+      assertArrayEquals("abcdef".getBytes(java.nio.charset.StandardCharsets.UTF_8), objects.get(blob.objectKey()));
+    }
+
     void verifyChangedCompletion() throws Exception {
       String id = start(); append(first, id, "changing");
-      blocked("blob", () -> complete(first, id, "changing"), () -> append(second, id, "tail"), DockerErrorCode.BLOB_UPLOAD_INVALID);
+      blocked("read-body", () -> complete(first, id, "changing"),
+          () -> append(second, id, "tail"), DockerErrorCode.BLOB_UPLOAD_INVALID);
       assertEquals(12, stores.dockerUploads().findSession(id).orElseThrow().nextOffset());
       assertTrue(blobs.findBlob(runtime, digest("changing")).isEmpty());
       complete(second, id, "changingtail");
     }
 
-    void verifyConcurrentCompletion() throws Exception {
-      String id = start(); append(first, id, "race-final");
+    void verifyConcurrentCompletion(boolean singlePatch) throws Exception {
+      String id = start();
+      String data = singlePatch ? "race-single" : "race-multi";
+      if (singlePatch) {
+        append(first, id, data);
+      } else {
+        append(first, id, "race-");
+        append(first, id, "multi");
+      }
+      var chunk = stores.dockerUploads().listChunks(id).getFirst();
       int before = objects.size();
-      blocked("blob", () -> complete(first, id, "race-final"), () -> complete(second, id, "race-final"), DockerErrorCode.BLOB_UPLOAD_UNKNOWN);
-      assertTrue(blobs.findBlob(runtime, digest("race-final")).isPresent());
-      assertEquals(before + 1, objects.size(), "cleanup must preserve the winner's object");
+      blocked(singlePatch ? "read-body" : "blob", () -> complete(first, id, data),
+          () -> complete(second, id, data), DockerErrorCode.BLOB_UPLOAD_UNKNOWN);
+      var winner = blobs.findBlob(runtime, digest(data)).orElseThrow().blob();
+      assertArrayEquals(data.getBytes(java.nio.charset.StandardCharsets.UTF_8), objects.get(winner.objectKey()));
+      if (singlePatch) {
+        assertEquals(chunk.objectKey(), winner.objectKey());
+        assertNull(stores.dockerUploads().listChunks(id).getFirst().blobRef());
+        assertEquals(before, objects.size());
+      } else {
+        assertEquals(before + 1, objects.size(), "cleanup must preserve the winner's object");
+      }
     }
 
     void verifyReusableBlobCompletion() throws Exception {
@@ -202,6 +291,8 @@ public final class DockerUploadTransactionSmokeChecks {
       complete(second, reused, "reusable");
       assertEquals("COMPLETED", stores.dockerUploads().findSession(reused).orElseThrow().status());
       assertEquals(originalBlob.id(), blobs.findBlob(runtime, digest("reusable")).orElseThrow().blob().id());
+      assertNotNull(stores.dockerUploads().listChunks(reused).getFirst().blobRef(),
+          "the redundant PATCH object must remain eligible for cleanup");
       assertEquals(priorPuts, puts.get(), "reuse must verify uploaded chunks without writing another final blob");
 
       String cancelled = start(); append(first, cancelled, "reusable");
@@ -228,7 +319,13 @@ public final class DockerUploadTransactionSmokeChecks {
       var oldBlob = blobs.findBlob(runtime, digest(data)).orElseThrow().blob();
       String replacement = start();
       int priorPuts = puts.get();
-      blocked("read-body", () -> first.complete(runtime, replacement, input(data), (long) data.length(),
+      var body = new ByteArrayInputStream(data.getBytes(java.nio.charset.StandardCharsets.UTF_8)) {
+        @Override public synchronized int read(byte[] bytes, int offset, int length) {
+          io("direct-body");
+          return super.read(bytes, offset, length);
+        }
+      };
+      blocked("direct-body", () -> first.complete(runtime, replacement, body, (long) data.length(),
           null, digest(data), "test", "127.0.0.1"), () -> {
         transactions.execute("Delete original blob during verification", () -> blobs.deleteBlob(runtime, digest(data)));
         assertTrue(stores.assets().findReusableBlobBySha256(runtime.blobStoreId(), digest(data).hex(), data.length()).isEmpty());
@@ -242,7 +339,8 @@ public final class DockerUploadTransactionSmokeChecks {
       var session = stores.dockerUploads().findSession(replacement).orElseThrow();
       assertEquals("COMPLETED", session.status());
       assertEquals(data.length(), session.nextOffset());
-      assertEquals(1, stores.dockerUploads().listChunks(replacement).size(), "failed reuse must roll back the final chunk insertion");
+      assertTrue(stores.dockerUploads().listChunks(replacement).isEmpty(),
+          "whole PUT must never stage a chunk, including after failed reuse");
       if (!collectBeforePublication) collectDeletedBlob(oldBlob);
       assertArrayEquals(data.getBytes(java.nio.charset.StandardCharsets.UTF_8), objects.get(published.objectKey()),
           "collecting the old object must not destroy the completed upload");
@@ -262,7 +360,7 @@ public final class DockerUploadTransactionSmokeChecks {
       String id = start();
       var dao = spy(stores.dockerUploads());
       doThrow(new org.springframework.dao.DataIntegrityViolationException("forced publication failure"))
-          .when(dao).completeSession(eq(id), anyString(), anyString());
+          .when(dao).completeSession(eq(id), anyString(), anyString(), eq(8L));
       var failing = new DockerUploadService(dao, blobs, null, 3600, null, transactions);
       int before = objects.size();
       assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () -> failing.complete(runtime, id,
@@ -270,13 +368,36 @@ public final class DockerUploadTransactionSmokeChecks {
       assertTrue(stores.dockerUploads().listChunks(id).isEmpty());
       assertEquals(0, stores.dockerUploads().findSession(id).orElseThrow().nextOffset());
       assertTrue(blobs.findBlob(runtime, digest("rollback")).isEmpty());
-      assertEquals(before, objects.size(), "failed publication must clean both staged objects");
+      assertEquals(before, objects.size(), "failed publication must clean the unpublished object");
       doThrow(new org.springframework.dao.CannotAcquireLockException("transient publication failure"))
-          .doCallRealMethod().when(dao).completeSession(eq(id), anyString(), anyString());
+          .doCallRealMethod().when(dao).completeSession(eq(id), anyString(), anyString(), eq(8L));
       int priorPuts = puts.get();
       failing.complete(runtime, id, input("rollback"), 8L, null, digest("rollback"), "test", "127.0.0.1");
       assertEquals(1, puts.get() - priorPuts, "transaction retries must not replay storage I/O");
       assertEquals("COMPLETED", stores.dockerUploads().findSession(id).orElseThrow().status());
+    }
+
+    void verifySinglePatchRollbackAndRetry() {
+      String id = start();
+      String data = "retry-patch";
+      append(first, id, data);
+      var staged = stores.dockerUploads().listChunks(id).getFirst();
+      int priorPuts = puts.get();
+      var dao = spy(stores.dockerUploads());
+      doThrow(new org.springframework.dao.DataIntegrityViolationException("fail after releasing the chunk"))
+          .when(dao).completeSession(eq(id), anyString(), anyString(), eq((long) data.length()));
+      var failing = new DockerUploadService(dao, blobs, null, 3600, null, transactions);
+
+      assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () -> complete(failing, id, data));
+      assertEquals("STARTED", stores.dockerUploads().findSession(id).orElseThrow().status());
+      assertEquals(staged, stores.dockerUploads().listChunks(id).getFirst());
+      assertTrue(blobs.findBlob(runtime, digest(data)).isEmpty());
+      assertTrue(objects.containsKey(staged.objectKey()));
+
+      complete(second, id, data);
+      assertEquals(staged.objectKey(), blobs.findBlob(runtime, digest(data)).orElseThrow().blob().objectKey());
+      assertNull(stores.dockerUploads().listChunks(id).getFirst().blobRef());
+      assertEquals(priorPuts, puts.get(), "retry must reuse the verified PATCH object");
     }
 
     void verifyInvalidDigest() {

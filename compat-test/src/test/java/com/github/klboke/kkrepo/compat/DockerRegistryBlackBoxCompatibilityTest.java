@@ -25,6 +25,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class DockerRegistryBlackBoxCompatibilityTest {
   private static final ObjectMapper JSON = new ObjectMapper();
@@ -32,6 +34,79 @@ class DockerRegistryBlackBoxCompatibilityTest {
       .connectTimeout(Duration.ofSeconds(20))
       .followRedirects(HttpClient.Redirect.NEVER)
       .build();
+
+  @Test
+  void writableGroupPushIsReadableFromGroupAndDesignatedHostedConnector() throws Exception {
+    CompatConfig config = CompatConfig.load();
+    assumeTrue(config.enabled() && config.configured() && config.writeEnabled()
+        && config.nexusGroupEndpoint().isPresent() && config.nexusPlusGroupEndpoint().isPresent()
+        && Boolean.parseBoolean(setting("compat.docker.writableGroup", "COMPAT_DOCKER_WRITABLE_GROUP")
+            .orElse("false")), "Requires a licensed Nexus writable group and matching kkRepo connectors");
+    String image = config.uploadImage() + "/group-" + System.nanoTime();
+    byte[] layer = image.getBytes(StandardCharsets.UTF_8);
+    String digest = "sha256:" + sha256(layer);
+    byte[] manifest = singleLayerManifest(digest, layer.length).getBytes(StandardCharsets.UTF_8);
+    String path = image + "/manifests/v1";
+    for (var pair : List.of(List.of(config.nexusGroup(), config.nexus()),
+        List.of(config.nexusPlusGroup(), config.nexusPlus()))) {
+      Endpoint group = pair.getFirst();
+      pushBlob(group, image, "sha256:" + sha256(new byte[0]), new byte[0], true);
+      pushBlob(group, image, digest, layer, true);
+      Exchange published = put(group, group.v2(path), DockerConstants.MEDIA_TYPE_OCI_MANIFEST, manifest, true);
+      assertEquals(201, published.status(), group.name());
+      for (Endpoint endpoint : pair) {
+        Exchange fetched = get(endpoint, endpoint.v2(path), dockerAccept(), true);
+        assertEquals(200, fetched.status(), endpoint.name());
+        assertEquals("sha256:" + sha256(manifest), fetched.header(DockerConstants.CONTENT_DIGEST_HEADER).orElseThrow());
+        assertArrayEquals(manifest, fetched.body());
+        assertArrayEquals(layer, get(endpoint, endpoint.v2(image + "/blobs/" + digest), "*/*", true).body());
+      }
+    }
+  }
+
+  @Test
+  void hostedTagPaginationMatchesNexus() throws Exception {
+    CompatConfig config = CompatConfig.load();
+    assumeTrue(config.enabled() && config.configured() && config.writeEnabled(),
+        "Configure writable Nexus and kkrepo Docker endpoints to compare tag pagination");
+    String image = config.uploadImage() + "/tag-pages-" + System.nanoTime();
+    String imagePath = config.repositoryPath(image);
+    byte[] layer = image.getBytes(StandardCharsets.UTF_8);
+    String layerDigest = "sha256:" + sha256(layer);
+    byte[] manifest = singleLayerManifest(layerDigest, layer.length).getBytes(StandardCharsets.UTF_8);
+    for (Endpoint endpoint : List.of(config.nexus(), config.nexusPlus())) {
+      pushBlob(endpoint, imagePath, "sha256:" + sha256(new byte[0]), new byte[0], true);
+      pushBlob(endpoint, imagePath, layerDigest, layer, true);
+      for (String tag : List.of("v3", "v1", "v2")) {
+        assertEquals(201, put(endpoint, endpoint.v2(imagePath + "/manifests/" + tag),
+            DockerConstants.MEDIA_TYPE_OCI_MANIFEST, manifest, true).status());
+      }
+
+      URI firstUri = endpoint.v2(imagePath + "/tags/list?n=2");
+      Exchange first = get(endpoint, firstUri, "application/json", true);
+      assertEquals(200, first.status(), endpoint.name() + " first tag page");
+      assertEquals(image, JSON.readTree(first.body()).path("name").asText());
+      assertEquals(JSON.valueToTree(List.of("v1", "v2")), JSON.readTree(first.body()).path("tags"));
+      String link = first.header("Link").orElseThrow();
+      assertTrue(link.contains("rel=\"next\""), link);
+      URI nextUri = firstUri.resolve(link.substring(link.indexOf('<') + 1, link.indexOf('>')));
+      Exchange next = get(endpoint, nextUri, "application/json", true);
+      assertEquals(200, next.status(), endpoint.name() + " next tag page");
+      assertEquals(image, JSON.readTree(next.body()).path("name").asText());
+      assertEquals(JSON.valueToTree(List.of("v3")), JSON.readTree(next.body()).path("tags"));
+      assertTrue(next.header("Link").isEmpty(), endpoint.name() + " last tag page");
+
+      // Nexus 3.94 restarts at the first page when explicitly queried past the final tag.
+      // Clients stop at the missing Link above; kkRepo also supports an empty exhausted page.
+      if (endpoint == config.nexusPlus()) {
+        Exchange exhausted = get(endpoint, endpoint.v2(imagePath + "/tags/list?n=2&last=v3"),
+            "application/json", true);
+        assertEquals(200, exhausted.status(), endpoint.name() + " exhausted tag page");
+        assertEquals(JSON.valueToTree(List.of()), JSON.readTree(exhausted.body()).path("tags"));
+        assertTrue(exhausted.header("Link").isEmpty());
+      }
+    }
+  }
 
   @Test
   void httpsConnectorsPreserveTlsAndSecureAuthenticationRealms() throws Exception {
@@ -47,6 +122,71 @@ class DockerRegistryBlackBoxCompatibilityTest {
       assertEquals("registry/2.0", response.headers().firstValue(DockerConstants.API_VERSION_HEADER).orElseThrow());
       String challenge = response.headers().firstValue("WWW-Authenticate").orElse("");
       if (challenge.startsWith("Bearer ")) assertTrue(challenge.contains("realm=\"https://"), challenge);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void wholeBlobInPatchOrFinalPutReturnsTheDigestAndDownloadableContent(boolean singlePatch) throws Exception {
+    CompatConfig config = CompatConfig.load();
+    assumeTrue(config.enabled() && config.configured() && config.writeEnabled(),
+        "Docker write compatibility is not configured");
+    String image = config.repositoryPath(config.uploadImage() + "/whole-" + System.nanoTime());
+    byte[] body = image.getBytes(StandardCharsets.UTF_8);
+    String digest = "sha256:" + sha256(body);
+    for (Endpoint endpoint : List.of(config.nexus(), config.nexusPlus())) {
+      Exchange started = post(endpoint, endpoint.v2(image + "/blobs/uploads/"), true);
+      assertEquals(202, started.status());
+      String location = started.header("Location").orElseThrow();
+      if (singlePatch) {
+        Exchange staged = patch(endpoint, endpoint.resolve(location), "application/octet-stream", body, true);
+        assertEquals(202, staged.status());
+        assertEquals("0-" + (body.length - 1), staged.header("Range").orElseThrow());
+        location = staged.header("Location").orElseThrow();
+      }
+      Exchange complete = put(endpoint, endpoint.resolve(location + (location.contains("?") ? "&" : "?")
+          + "digest=" + encode(digest)), "application/octet-stream", singlePatch ? new byte[0] : body, true);
+      assertEquals(201, complete.status());
+      assertEquals(digest, complete.header(DockerConstants.CONTENT_DIGEST_HEADER).orElseThrow());
+      Exchange downloaded = get(endpoint, endpoint.v2(image + "/blobs/" + digest), "*/*", true);
+      assertEquals(200, downloaded.status());
+      assertArrayEquals(body, downloaded.body());
+    }
+  }
+
+  @Test
+  void closingPutAppendsTheFinalChunkToPatchedBytes() throws Exception {
+    CompatConfig config = CompatConfig.load();
+    assumeTrue(config.enabled() && config.configured() && config.writeEnabled(),
+        "Docker write compatibility is not configured");
+    String image = config.repositoryPath(config.uploadImage() + "/final-chunk-" + System.nanoTime());
+    byte[] prefix = image.getBytes(StandardCharsets.UTF_8);
+    byte[] tail = "-tail".getBytes(StandardCharsets.UTF_8);
+    byte[] body = (image + "-tail").getBytes(StandardCharsets.UTF_8);
+    String digest = "sha256:" + sha256(body);
+    for (Endpoint endpoint : List.of(config.nexus(), config.nexusPlus())) {
+      Exchange started = post(endpoint, endpoint.v2(image + "/blobs/uploads/"), true);
+      assertEquals(202, started.status());
+      URI upload = endpoint.resolve(started.header("Location").orElseThrow());
+      Exchange patched = send(auth(endpoint, true, HttpRequest.newBuilder(upload)
+          .timeout(Duration.ofSeconds(60))
+          .header("Content-Type", "application/octet-stream")
+          .header("Content-Range", "0-" + (prefix.length - 1))
+          .method("PATCH", HttpRequest.BodyPublishers.ofByteArray(prefix))));
+      assertEquals(202, patched.status());
+      assertEquals("0-" + (prefix.length - 1), patched.header("Range").orElseThrow());
+      String location = patched.header("Location").orElseThrow();
+      URI close = endpoint.resolve(location + (location.contains("?") ? "&" : "?") + "digest=" + encode(digest));
+      Exchange completed = send(auth(endpoint, true, HttpRequest.newBuilder(close)
+          .timeout(Duration.ofSeconds(60))
+          .header("Content-Type", "application/octet-stream")
+          .header("Content-Range", prefix.length + "-" + (body.length - 1))
+          .PUT(HttpRequest.BodyPublishers.ofByteArray(tail))));
+      assertEquals(201, completed.status());
+      assertEquals(digest, completed.header(DockerConstants.CONTENT_DIGEST_HEADER).orElseThrow());
+      Exchange downloaded = get(endpoint, endpoint.resolve(completed.header("Location").orElseThrow()), "*/*", true);
+      assertEquals(200, downloaded.status());
+      assertArrayEquals(body, downloaded.body());
     }
   }
 
@@ -192,8 +332,20 @@ class DockerRegistryBlackBoxCompatibilityTest {
       String referrersBody = new String(referrers.body(), StandardCharsets.UTF_8);
       assertTrue(referrersBody.contains(referrerDigest), "referrers body should include pushed artifact");
 
+      String alias = "ci-retention-alias";
+      assertEquals(201, put(config.nexusPlus(), config.nexusPlus().v2(config.repositoryPath(
+          image + "/manifests/" + alias)), DockerConstants.MEDIA_TYPE_OCI_MANIFEST,
+          manifest.getBytes(StandardCharsets.UTF_8), true).status());
       Exchange deleteTag = delete(config.nexusPlus(), config.nexusPlus().v2(config.repositoryPath(image + "/manifests/" + tag)), true);
       assertEquals(202, deleteTag.status(), "tag delete should match Registry V2 accepted semantics");
+      for (String retained : List.of(alias, manifestDigest)) {
+        Exchange response = get(config.nexusPlus(), config.nexusPlus().v2(config.repositoryPath(
+            image + "/manifests/" + retained)), dockerAccept(), true);
+        assertEquals(200, response.status());
+        assertEquals(manifestDigest, response.header(DockerConstants.CONTENT_DIGEST_HEADER).orElseThrow());
+      }
+      assertEquals(202, delete(config.nexusPlus(), config.nexusPlus().v2(config.repositoryPath(
+          image + "/manifests/" + alias)), true).status());
     }
   }
 
@@ -550,7 +702,8 @@ class DockerRegistryBlackBoxCompatibilityTest {
   private static void pushBlob(
       Endpoint endpoint, String imagePath, String digest, byte[] body, boolean authenticated) throws Exception {
     Exchange start = post(endpoint, endpoint.v2(imagePath + "/blobs/uploads/"), authenticated);
-    assertTrue(isUploadAccepted(start.status()), "blob upload should start");
+    assertTrue(isUploadAccepted(start.status()),
+        endpoint.name() + " blob upload should start: HTTP " + start.status());
     String location = start.header("Location").orElseThrow();
     URI patchUri = endpoint.resolve(location);
     String completeLocation = location;
