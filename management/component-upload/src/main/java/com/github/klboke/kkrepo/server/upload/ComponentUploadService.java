@@ -19,6 +19,7 @@ import com.github.klboke.kkrepo.server.conda.CondaService;
 import com.github.klboke.kkrepo.server.conan.ConanService;
 import com.github.klboke.kkrepo.server.goartifact.GoHostedService;
 import com.github.klboke.kkrepo.server.helm.HelmHostedService;
+import com.github.klboke.kkrepo.server.arch.ArchService;
 import com.github.klboke.kkrepo.server.runtime.RepositoryExceptions;
 import com.github.klboke.kkrepo.server.maven.MavenHostedService;
 import com.github.klboke.kkrepo.server.runtime.RepositoryRuntime;
@@ -161,6 +162,7 @@ public class ComponentUploadService {
       new UploadDefinition("r", false, List.of(), List.of(
           field("asset", "FILE", "R source or binary package", false, null),
           field("pathId", "STRING", "Package Path (defaults to src/contrib)", true, null))),
+      singleAsset("arch"),
       singleAsset("nuget"),
       singleAsset("rubygems"),
       yumUpload(),
@@ -187,6 +189,7 @@ public class ComponentUploadService {
   private AptService aptService;
   private AlpineService alpineService;
   private RService rService;
+  private ArchService archService;
   private com.github.klboke.kkrepo.server.runtime.RepositoryWriteTargetResolver groupWriteTarget;
   private OhpmHostedService ohpmHosted;
   private OhpmAccess ohpmAccess;
@@ -310,6 +313,11 @@ public class ComponentUploadService {
   }
 
   @Autowired(required = false)
+  void setArchService(ArchService archService) {
+    this.archService = archService;
+  }
+
+  @Autowired(required = false)
   void setGroupWriteTargetService(
       com.github.klboke.kkrepo.server.runtime.RepositoryWriteTargetResolver groupWriteTarget) {
     this.groupWriteTarget = groupWriteTarget;
@@ -383,6 +391,7 @@ public class ComponentUploadService {
       case GO -> uploadGo(runtime, upload, createdBy, createdByIp);
       case CARGO -> uploadCargo(runtime, upload, createdBy, createdByIp);
       case PUB -> uploadPub(runtime, upload, createdBy, createdByIp);
+      case ARCH -> uploadArch(runtime, upload, createdBy, createdByIp);
       case COMPOSER -> uploadComposer(runtime, upload, createdBy, createdByIp);
       case TERRAFORM -> uploadTerraform(runtime, upload, createdBy, createdByIp);
       case SWIFT -> uploadSwift(runtime, upload, createdBy, createdByIp);
@@ -647,6 +656,26 @@ public class ComponentUploadService {
       }
       return List.of(rService.publish(
           runtime, filename, body, createdBy, createdByIp).path());
+    }
+  }
+
+  private List<String> uploadArch(
+      RepositoryRuntime runtime,
+      NormalizedUpload upload,
+      String createdBy,
+      String createdByIp) throws IOException {
+    if (archService == null) {
+      throw new UploadValidationException("Arch Linux upload service is unavailable");
+    }
+    AssetUpload asset = singleAsset(upload, "Arch Linux");
+    String filename = originalFilename(asset.file());
+    if (!com.github.klboke.kkrepo.protocol.arch.ArchPackageFilename
+        .looksLikePackage(filename)) {
+      throw new UploadValidationException(
+          "Arch Linux upload requires a *.pkg.tar.zst/xz/gz package");
+    }
+    try (InputStream body = asset.file().getInputStream()) {
+      return List.of(archService.publish(runtime, filename, body, createdBy, createdByIp).path());
     }
   }
 
@@ -1035,6 +1064,7 @@ public class ComponentUploadService {
       case MAVEN2 -> "maven2";
       case NPM -> "npm";
       case OHPM -> "ohpm";
+      case ARCH -> "arch";
       case PYPI -> "pypi";
       case HELM -> "helm";
       case GO -> "go";
